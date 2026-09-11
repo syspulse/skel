@@ -38,7 +38,7 @@ final case class Alert(
 )
 
 object Alert {
-  val DEF_SID = "WORKFLOW"
+  val DEF_SID = "ext:workflow"
 
   def elasticId(deid: Long, eid: String): String = s"${deid}:${eid}"
 
