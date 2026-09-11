@@ -346,6 +346,32 @@ class EventRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest 
         r.events.head.coid shouldBe 99L
       }
     }
+
+    "filter by wid" in {
+      withAuth(adminJwtTok)(Post("/event", Seq(
+        ev("w1", oid = 21, wid = 7L),
+        ev("w2", oid = 21, wid = 7L),
+        ev("w3", oid = 21, wid = 99L),
+      ).toJson)) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.OK
+        val r = responseAs[Alerts]
+        r.total shouldBe 3L
+        r.events.find(_.eid == "w1").get.wid shouldBe 7L
+        r.events.find(_.eid == "w3").get.wid shouldBe 99L
+      }
+
+      withAuth(adminJwtTok)(Get("/event?oid=21&wid=7")) ~> apiRoutes ~> check {
+        val r = responseAs[Alerts]
+        r.events.map(_.eid).toSet shouldBe Set("w1", "w2")
+        all(r.events.map(_.wid)) shouldBe 7L
+      }
+
+      withAuth(adminJwtTok)(Get("/event?oid=21&wid=99")) ~> apiRoutes ~> check {
+        val r = responseAs[Alerts]
+        r.events.map(_.eid) shouldBe Seq("w3")
+        r.events.head.wid shouldBe 99L
+      }
+    }
   }
 
   "DELETE /event" should {

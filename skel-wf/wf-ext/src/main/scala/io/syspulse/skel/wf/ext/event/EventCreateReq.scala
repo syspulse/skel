@@ -39,6 +39,7 @@ final case class EventQuery(
   pid: Option[Long] = None,
   did: Option[Long] = None,
   cid: Option[Long] = None,
+  wid: Option[Long] = None,
   sid: Option[String] = None,
   from: Option[Long] = None,
   size: Option[Long] = None,

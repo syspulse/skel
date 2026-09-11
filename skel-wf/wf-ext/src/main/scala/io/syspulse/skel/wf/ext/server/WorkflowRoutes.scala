@@ -699,7 +699,7 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
 
   // ================================================================ event / alert routes
   // POST   /event                  create one Event or an array (overwrite by _id={did}:{eid})
-  // GET    /event                  query ts0,ts1,oid,pid,did,sid,from,size
+  // GET    /event                  query ts0,ts1,oid,pid,did,cid,wid,sid,from,size
   // GET    /event/{id}             by Elastic key (_id)
   // GET    /event/eid/{eid}        by Alert eid
   // DELETE /event/{id}             by Elastic key
@@ -774,6 +774,7 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
       new Parameter(name = "pid", in = ParameterIn.QUERY, description = "project id"),
       new Parameter(name = "did", in = ParameterIn.QUERY, description = "detector id"),
       new Parameter(name = "cid", in = ParameterIn.QUERY, description = "contract id"),
+      new Parameter(name = "wid", in = ParameterIn.QUERY, description = "workflow config id"),
       new Parameter(name = "sid", in = ParameterIn.QUERY, description = "source id"),
       new Parameter(name = "from", in = ParameterIn.QUERY, description = "page offset"),
       new Parameter(name = "size", in = ParameterIn.QUERY, description = "page size")),
@@ -781,11 +782,13 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
       content = Array(new Content(schema = new Schema(implementation = classOf[Alerts]))))))
   def queryEventsRoute() = get {
     parameters("from".as[Long].?, "size".as[Long].?, "oid".?, "pid".as[Long].?, "did".as[Long].?,
-               "cid".as[Long].?,
+               "cid".as[Long].?, "wid".as[Long].?,
                "sid".?, "ts0".as[Long].?, "ts1".as[Long].?) {
-      (from, size, oidQ, pid, did, cid, sid, ts0, ts1) =>
+      (from, size, oidQ, pid, did, cid, wid, sid, ts0, ts1) =>
         withEventOid(oidQ) { oid =>
-          complete(queryEvents(EventQuery(ts0, ts1, oid, pid, did, cid, sid.map(_.trim).filter(_.nonEmpty), from, size)))
+          complete(queryEvents(EventQuery(
+            ts0 = ts0, ts1 = ts1, oid = oid, pid = pid, did = did, cid = cid, wid = wid,
+            sid = sid.map(_.trim).filter(_.nonEmpty), from = from, size = size)))
         }
     }
   }

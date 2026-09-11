@@ -41,11 +41,11 @@ class EventStoreElasticSpec extends AnyWordSpec with Matchers with BeforeAndAfte
     super.afterAll()
   }
 
-  def ev(eid: String, oid: Long = 560L, cid: Long = 5818L, did: Long = 12913L, ts: Long = 1606311430006L, desc: String = "d"): Alert =
+  def ev(eid: String, oid: Long = 560L, cid: Long = 5818L, did: Long = 12913L, wid: Long = 7L, ts: Long = 1606311430006L, desc: String = "d"): Alert =
     Alert.fromCreate(EventCreateReq(
       ts = ts, eid = eid, rid = Some("tx-1"), oid = oid, pid = 1789L, cid = cid, did = did,
       nid = "SafeMultisigMonitor", name = Some("Safe Multisig Monitor"),
-      wid = 7L, wna = Some("cfg-name"), wti = Some("cfg-title"),
+      wid = wid, wna = Some("cfg-name"), wti = Some("cfg-title"),
       sid = Some("WORKFLOW"), sev = 0.25, desc = Some(desc),
       meta = Some(JsObject("k" -> JsString("v")))
     ))
@@ -118,6 +118,18 @@ class EventStoreElasticSpec extends AnyWordSpec with Matchers with BeforeAndAfte
       val page = Await.result(store.query(EventQuery(oid = Some(3), cid = Some(5818L), from = Some(0), size = Some(10))), timeout)
       page.alerts.map(_.eid).toSet shouldBe Set("cq1")
       all(page.alerts.map(_.coid)) shouldBe 5818L
+    }
+
+    "query by wid" in {
+      assume(available)
+      Await.result(store.upsert(Seq(
+        ev("wq1", oid = 4, wid = 7L),
+        ev("wq2", oid = 4, wid = 99L),
+      )), timeout)
+
+      val page = Await.result(store.query(EventQuery(oid = Some(4), wid = Some(7L), from = Some(0), size = Some(10))), timeout)
+      page.alerts.map(_.eid).toSet shouldBe Set("wq1")
+      all(page.alerts.map(_.wid)) shouldBe 7L
     }
 
     "delete by Elastic key and by eid" in {

@@ -134,6 +134,7 @@ class EventStoreElastic(val client: ElasticClient, index0: String)(implicit ec: 
     q.pid.foreach(v => filters += termQuery("prid", v))
     q.did.foreach(v => filters += termQuery("deid", v))
     q.cid.foreach(v => filters += termQuery("coid", v))
+    q.wid.foreach(v => filters += termQuery("wid", v))
     q.sid.foreach(v => filters += termQuery("sid", v))
     search(filters.toList, q.from.getOrElse(0L).toInt.max(0), q.size.getOrElse(10L).toInt.max(0))
   }
