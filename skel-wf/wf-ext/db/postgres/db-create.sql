@@ -4,6 +4,7 @@
 --
 -- The Workflow (wf-ext) product owns 3 tables in this database:
 --   workflow_schema, workflow_config, workflow_graf
+-- IDs are BIGSERIAL (`{table}_id_seq`). WorkflowStoreDB INSERTs omit id and uses RETURNING.
 --
 -- IMPORTANT (ownership): these tables are normally created at runtime by WorkflowStoreDB, which
 -- connects AS DB_USER. Tables must therefore be OWNED by DB_USER - otherwise DB_USER cannot ALTER them
@@ -28,10 +29,12 @@ GRANT ALL ON SCHEMA public TO :"DB_USER";
 
 -- create the wf-ext tables AS DB_USER -> owned by DB_USER (ALTER/upgrade works later).
 -- (WorkflowStoreDB also runs these CREATE TABLE IF NOT EXISTS at startup as the same role.)
+--
+-- IDs: WorkflowStoreDB INSERTs omit `id` and expects BIGSERIAL `{table}_id_seq` + RETURNING.
 SET ROLE :"DB_USER";
 
 CREATE TABLE IF NOT EXISTS workflow_schema (
-  id BIGINT PRIMARY KEY,
+  id BIGSERIAL PRIMARY KEY,
   created_at BIGINT,
   updated_at BIGINT,
   status VARCHAR(64),
@@ -50,7 +53,7 @@ CREATE TABLE IF NOT EXISTS workflow_schema (
 );
 
 CREATE TABLE IF NOT EXISTS workflow_config (
-  id BIGINT PRIMARY KEY,
+  id BIGSERIAL PRIMARY KEY,
   sid BIGINT,
   created_at BIGINT,
   updated_at BIGINT,
@@ -71,7 +74,7 @@ CREATE TABLE IF NOT EXISTS workflow_config (
 );
 
 CREATE TABLE IF NOT EXISTS workflow_graf (
-  id BIGINT PRIMARY KEY,
+  id BIGSERIAL PRIMARY KEY,
   sid BIGINT,
   cid BIGINT,
   nodes TEXT,
@@ -82,6 +85,14 @@ CREATE TABLE IF NOT EXISTS workflow_graf (
 
 CREATE INDEX IF NOT EXISTS workflow_config_xid ON workflow_config (lower(xid));
 CREATE INDEX IF NOT EXISTS workflow_config_oid ON workflow_config (oid);
+CREATE INDEX IF NOT EXISTS workflow_config_updated ON workflow_config (updated_at);
+
+SELECT setval('workflow_schema_id_seq', COALESCE((SELECT MAX(id) FROM workflow_schema), 1),
+              (SELECT MAX(id) FROM workflow_schema) IS NOT NULL);
+SELECT setval('workflow_config_id_seq', COALESCE((SELECT MAX(id) FROM workflow_config), 1),
+              (SELECT MAX(id) FROM workflow_config) IS NOT NULL);
+SELECT setval('workflow_graf_id_seq', COALESCE((SELECT MAX(id) FROM workflow_graf), 1),
+              (SELECT MAX(id) FROM workflow_graf) IS NOT NULL);
 
 RESET ROLE;
 

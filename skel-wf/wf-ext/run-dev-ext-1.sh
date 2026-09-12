@@ -20,8 +20,16 @@ echo TEMPORAL_GRPC=$TEMPORAL_GRPC
 echo TEMPORAL_URL=$TEMPORAL_URL
 echo ACCESS_TOKEN_TEMPORAL=$ACCESS_TOKEN_TEMPORAL
 
+ELASTIC_INDEX="detector-alert-search"
+
+echo ELASTIC_URI=$ELASTIC_URI
+echo ELASTIC_USER=$ELASTIC_USER
+echo ELASTIC_PASS=$ELASTIC_PASS
+echo ELASTIC_INDEX=$ELASTIC_INDEX
+
 exec ./run-wf.sh \
    --conf=conf/application-dev.conf \
    --jwt.uri=https://auth.dev.extractor.live/realms/hacken/.well-known/openid-configuration \
    --datastore="$DATASTORE" \
+   --elastic.uri="${ELASTIC_URI}" \
    "$@"

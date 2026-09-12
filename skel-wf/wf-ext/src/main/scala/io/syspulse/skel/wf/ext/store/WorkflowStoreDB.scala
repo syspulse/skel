@@ -30,7 +30,7 @@ import io.hacken.ext.detector._
 // FAQ (`DetectorSchema.faq` / `WorkflowSchema.faq`) uses the upstream string-wrapped array form:
 //   "[{\"name\":\"...\",\"value\":\"...\"}]"  (jsonb string on detector_schema; same text on workflow_schema).
 //
-//   workflow_schema / workflow_config / workflow_graf   -> CREATED by this store (BIGINT ids, TEXT
+//   workflow_schema / workflow_config / workflow_graf   -> CREATED by this store (BIGSERIAL ids, TEXT
 //                                                          json/csv, `data` is the only jsonb;
 //                                                          name+title FTS via generated `tsv` GIN
 //                                                          + optional pg_trgm GIN, same as ExplainStoreDB).

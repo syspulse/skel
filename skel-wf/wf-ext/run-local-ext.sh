@@ -7,12 +7,10 @@ export DB_DATABASE=${DB_DATABASE:-workflow_db}
 export ELASTIC_USER=admin
 export ELASTIC_PASS=Abcd_1234#
 
-
 DATASTORE=${DATASTORE:-postgres://postgres0}
 
-export GOD=1
-
-exec ./run-wf.sh \      
+exec ./run-wf.sh \
+   --jwt.uri=https://auth.dev.extractor.live/realms/hacken/.well-known/openid-configuration \
    --datastore="$DATASTORE" \
    --engine.uri="temporal://" \
    --engine.url="http://localhost:8080" \
