@@ -8,12 +8,14 @@ Demo workflow, available in TWO registration modes (the worker picks one):
 Both modes: wf-ext passes top-level Temporal Memo fields "cid" (WorkflowConfig.id) and "sid"
 (WorkflowSchema.id). DemoStart reads WorkflowConfig by cid with the user token
 (`env://ACCESS_TOKEN`, `file://ACCESS_TOKEN`, or `--auth.user=`) and user-role `?oid=`, plus
-`?entity=all`. Later activities reuse that snapshot. Each activity maps its graph-node DID and
-POSTs Events to `/event` with the admin token (`env://ACCESS_TOKEN_DEV_ADMIN`,
-`file://ACCESS_TOKEN_DEV_ADMIN`, or `--auth.admin=`) unless the worker was started with
-`--events OFF`.
+`?entity=all`. That WorkflowConfig (detectors + graph order) is passed into every later activity;
+each activity also re-reads it so it sees state the previous detector wrote.
 
-  DemoStart -> DemoWork -> [ DemoHuman (only if a "DemoHuman" detector is wired in) ] -> DemoReport
+  DemoStart -> DemoWork -> [ DemoHuman (only if a DemoHuman/DetectorHuman detector is wired in) ] -> DemoReport
+
+Each activity finds itself in the detector list (DetectorConfig.name, plus title when names collide)
+and writes DetectorConfig.config: id, steps (csv of ids in graph order), prev, next, and chained
+`work` (DetectorWork: *10; DetectorHuman: + wait seconds; DetectorReport: copy, plus role/effort/report).
 
 If a "DemoHuman" DetectorConfig is part of the workflow, the workflow WAITS for a "CONTINUE" signal
 (human input; send it with wf-config-signal.sh or POST /config/{cid}/signal). On CONTINUE, the
@@ -41,6 +43,7 @@ WORKFLOW_NAME_HUMAN = "Demo-Human"
 WORKFLOW_NAME = os.environ.get("WORKFLOW_NAME", f"{WORKFLOW_NAME_DEMO},{WORKFLOW_NAME_HUMAN}")
 # A detector with this name turns the workflow into a human-gated flow (waits for the CONTINUE signal).
 HUMAN_DETECTOR = "DemoHuman"
+HUMAN_NAMES = {HUMAN_DETECTOR, "DetectorHuman", "DetectorHuma"}
 # The signal name the human/external caller sends to release the DemoHuman step.
 CONTINUE_SIGNAL = "CONTINUE"
 
@@ -81,24 +84,30 @@ class DemoBase:
                 n = 0
         work_opts = dict(start_to_close_timeout=timedelta(seconds=n + 30))
 
-        # DemoStart returns topology + Event fields from WorkflowConfig (oid/pid/wid/rid/tags + detectors)
-        started = await workflow.execute_activity(demo_start, cid, **opts)
-        work = await workflow.execute_activity(demo_work, args=[cid, started], **work_opts)
+        # DemoStart returns the WorkflowConfig snapshot (config + ordered detectors). Every later
+        # activity is passed that object and re-reads it so previous DetectorConfig.config writes are visible.
+        wconf = await workflow.execute_activity(demo_start, cid, **opts)
+        work = await workflow.execute_activity(demo_work, args=[cid, wconf], **work_opts)
 
-        # is a "DemoHuman" detector wired into this workflow? (optional human-gated step)
-        detectors = started.get("detectors", []) if isinstance(started, dict) else []
-        human = next((d for d in detectors if d.get("name") == HUMAN_DETECTOR), None)
+        detectors = wconf.get("detectors", []) if isinstance(wconf, dict) else []
+        human = wconf.get("human") if isinstance(wconf, dict) else None
+        if not (isinstance(human, dict) and human.get("id")):
+            human = next(
+                (d for d in detectors
+                 if d.get("name") in HUMAN_NAMES or d.get("title") in HUMAN_NAMES),
+                None,
+            )
 
         human_result = None
         if human:
             workflow.logger.info(
-                "%s present (detector id=%s) - starting DemoHuman activity, waiting for the '%s' signal ...",
-                HUMAN_DETECTOR, human.get("id"), CONTINUE_SIGNAL,
+                "%s present (detector id=%s name=%s title=%s) - starting DemoHuman activity, waiting for the '%s' signal ...",
+                HUMAN_DETECTOR, human.get("id"), human.get("name"), human.get("title"), CONTINUE_SIGNAL,
             )
             # start DemoHuman as a long-running activity so it is VISIBLE (mapped to the DetectorConfig)
             # while it waits and re-reads the config; release it (cancel) once the CONTINUE signal arrives.
             human_handle = workflow.start_activity(
-                demo_human, args=[cid, human.get("id"), started],
+                demo_human, args=[cid, wconf, human.get("id")],
                 start_to_close_timeout=timedelta(hours=1),
                 heartbeat_timeout=timedelta(seconds=10),
             )
@@ -110,9 +119,10 @@ class DemoBase:
                 workflow.logger.info("DemoHuman released (cancel surfaced as %s)", type(e).__name__)
                 human_result = {"activity": "DemoHuman", "released": True}
 
-        report = await workflow.execute_activity(demo_report, args=[cid, work, started], **opts)
+        report = await workflow.execute_activity(demo_report, args=[cid, wconf, work], **opts)
         return {"cid": cid, "sid": sid, "type": wf_type, "input": wf_input, "detectors": detectors,
-                "started": started, "work": work, "human": human_result, "report": report}
+                "order": wconf.get("order") if isinstance(wconf, dict) else [],
+                "started": wconf, "work": work, "human": human_result, "report": report}
 
 
 @workflow.defn(dynamic=True)

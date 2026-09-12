@@ -1,11 +1,12 @@
 #!/bin/bash
 # Create a demo WorkflowSchema and start it via the wf-ext API. Starting:
-#   - creates a WorkflowConfig from the schema,
+#   - creates a WorkflowConfig from the schema (DSL wires DemoStart/DemoWork/[DemoHuman]/DemoReport),
 #   - starts the Temporal workflow on DEMO_WORKFLOW_QUEUE
 #       Type=Demo        (default)  or  Type=Demo-Human  (`human`),
 #   - attaches the new WorkflowConfig.id as the Temporal Memo "cid",
 #   - stores the input JSON below into WorkflowConfig.meta.input.
-# The Python worker (run-worker.sh) then runs DemoStart/DemoWork/[DemoHuman]/DemoReport.
+# The Python worker (run-worker.sh) then runs DemoStart/DemoWork/[DemoHuman]/DemoReport
+# and writes topology + chained work onto each DetectorConfig.config.
 #
 # Usage:
 #   ./create-and-start.sh           # WorkflowType Demo (3 activities, no human gate)
@@ -30,8 +31,8 @@ case "$KIND" in
   demo|Demo|"")
     NAME="Demo"
     TITLE="Demo Flow"
-    DESC="3-activity python demo"
-    PIPELINE=""
+    DESC="DemoStart -> DemoWork -> DemoReport"
+    PIPELINE="Detector.DemoStart -> Detector.DemoWork -> Detector.DemoReport"
     ;;
   *)
     echo "Usage: $0 [demo|human]" >&2

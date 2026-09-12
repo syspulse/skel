@@ -1,17 +1,24 @@
 """
 Demo activities: DemoStart -> DemoWork -> [DemoHuman] -> DemoReport.
 
-Each activity uses the WorkflowConfig.id (`cid`) — Temporal Memo from wf-ext — to read its
-WorkflowConfig from the wf-ext REST API with the *user* token (Bearer) and user-role oid scope
-(`GET /config/{cid}?oid=`). Token resolution (first hit wins): `env://ACCESS_TOKEN`,
-`file://ACCESS_TOKEN`, then `--auth.user=env://VAR|file://path`. Event create uses the *admin*
-token the same way: `env://ACCESS_TOKEN_DEV_ADMIN`, `file://ACCESS_TOKEN_DEV_ADMIN`, then
-`--auth.admin=`. DemoStart loads the full view (`entity=all`); later activities reuse that snapshot
-so Event fields come from the config retrieved at start.
+Each activity is passed the WorkflowConfig snapshot (`wconf`) and also re-reads
+`GET /config/{cid}?entity=all&oid=` so it sees the full detector topology and any state the
+previous step wrote. It finds itself among DetectorConfigs by `name`, and by `title` when the
+name is duplicated (graph node title / DetectorSchema.title). It then writes DetectorConfig.config:
 
-When events are enabled (`WF_EVENTS=1`, default), every activity POSTs to `/event` with
-oid, pid, did, wid, rid, tags, name, nid taken from that WorkflowConfig (DID is the DetectorConfig
-id of the graph node whose title matches the activity).
+  id     - this DetectorConfig.id
+  steps  - csv of DetectorConfig.ids in graph order
+  prev   - previous step's DetectorConfig.id (empty if none)
+  next   - next step's DetectorConfig.id (empty if none)
+  work   - chained from the previous detector:
+             DemoStart / DetectorStart   seed (own work, input.work, or input.n)
+             DemoWork  / DetectorWork    previous work * 10  (also writes effort if missing)
+             DemoHuman / DetectorHuman   previous work + seconds from activity start to CONTINUE
+             DemoReport / DetectorReport previous work unchanged; copies DetectorHuman.role (if
+                                         found) and DetectorWork.effort; report = "role + effort"
+
+Token resolution (first hit wins): `env://ACCESS_TOKEN`, `file://ACCESS_TOKEN`, then
+`--auth.user=env://VAR|file://path`. Event create uses the *admin* token the same way.
 """
 import asyncio
 import base64
@@ -19,6 +26,7 @@ import json
 import os
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlencode
@@ -249,6 +257,14 @@ async def _post_admin(path: str, body: Any) -> dict:
         return resp.json() if resp.content else {}
 
 
+async def _put(path: str, body: Any) -> dict:
+    """User-role PUT (oid-scoped). Used to write DetectorConfig.config state."""
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.put(_url(path), headers=_headers(user_token(), content_json=True), json=body)
+        resp.raise_for_status()
+        return resp.json() if resp.content else {}
+
+
 async def fetch_config_view(cid: int, entity: str = "") -> dict:
     """GET WorkflowConfigView by cid with user-role Auth (`?oid=` from JWT / OID)."""
     extra = {"entity": entity} if entity else None
@@ -301,32 +317,258 @@ def _event_ctx(cfg: dict) -> dict:
     }
 
 
+# Activity name <-> DetectorConfig.name (DSL uses Demo*; callers may use Detector*).
+ACTIVITY_ALIASES = {
+    "DemoStart": ("DemoStart", "DetectorStart"),
+    "DemoWork": ("DemoWork", "DetectorWork"),
+    "DemoHuman": ("DemoHuman", "DetectorHuman", "DetectorHuma"),
+    "DemoReport": ("DemoReport", "DetectorReport"),
+}
+HUMAN_NAMES = set(ACTIVITY_ALIASES["DemoHuman"])
+
+
+def activity_names(activity_name: str) -> set:
+    """All DetectorConfig.name / title values that identify `activity_name`."""
+    names = {activity_name} if activity_name else set()
+    for act, aliases in ACTIVITY_ALIASES.items():
+        if activity_name == act or activity_name in aliases:
+            names.add(act)
+            names.update(aliases)
+    return names
+
+
+def _as_int_id(v: Any, default: int = -1) -> int:
+    if v is None or v == "":
+        return default
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _node_map(graph: dict) -> dict:
+    nodes = (graph or {}).get("nodes") or {}
+    if not isinstance(nodes, dict):
+        return {}
+    out = {}
+    for k, n in nodes.items():
+        if not isinstance(n, dict):
+            continue
+        nid = n.get("id", k)
+        out[_as_int_id(nid, _as_int_id(k))] = n
+    return out
+
+
+def _link_list(graph: dict) -> list:
+    links = (graph or {}).get("links") or {}
+    if isinstance(links, dict):
+        return [l for l in links.values() if isinstance(l, dict)]
+    if isinstance(links, list):
+        return [l for l in links if isinstance(l, dict)]
+    return []
+
+
+def ordered_node_ids(graph: dict) -> list:
+    """Topological order of graph node ids (stable Kahn). Isolated nodes follow by id."""
+    node_map = _node_map(graph)
+    if not node_map:
+        return []
+    indeg = {nid: 0 for nid in node_map}
+    adj = {nid: [] for nid in node_map}
+    for link in _link_list(graph):
+        frm, to = _as_int_id(link.get("from")), _as_int_id(link.get("to"))
+        if frm in adj and to in indeg:
+            adj[frm].append(to)
+            indeg[to] += 1
+    for nid in adj:
+        adj[nid].sort()
+    q = deque(sorted(n for n, d in indeg.items() if d == 0))
+    order = []
+    while q:
+        n = q.popleft()
+        order.append(n)
+        ready = []
+        for t in adj[n]:
+            indeg[t] -= 1
+            if indeg[t] == 0:
+                ready.append(t)
+        if ready:
+            q.extend(sorted(ready))
+    for n in sorted(node_map):
+        if n not in order:
+            order.append(n)
+    return order
+
+
+def ordered_step_dids(graph: dict) -> list:
+    """DetectorConfig.ids in graph order (nodes without cid are skipped)."""
+    node_map = _node_map(graph)
+    dids = []
+    for nid in ordered_node_ids(graph):
+        node = node_map.get(nid) or {}
+        cid = node.get("cid")
+        if cid in (None, ""):
+            continue
+        did = _as_long(cid)
+        if did and did not in dids:
+            dids.append(did)
+    return dids
+
+
+def neighbor_dids(graph: dict, node_id: int) -> tuple:
+    """(prev DetectorConfig.ids, next DetectorConfig.ids) for a graph node id."""
+    node_map = _node_map(graph)
+    prevs, nexts = [], []
+    for link in _link_list(graph):
+        frm, to = _as_int_id(link.get("from")), _as_int_id(link.get("to"))
+        if to == node_id:
+            src = node_map.get(frm) or {}
+            if src.get("cid") not in (None, ""):
+                prevs.append(_as_long(src.get("cid")))
+        if frm == node_id:
+            dst = node_map.get(to) or {}
+            if dst.get("cid") not in (None, ""):
+                nexts.append(_as_long(dst.get("cid")))
+    return prevs, nexts
+
+
+def node_for_did(graph: dict, did: int) -> dict:
+    for n in _node_map(graph).values():
+        if _as_long(n.get("cid")) == did:
+            return n
+    return {}
+
+
+def find_self(activity_name: str, detectors: list, graph: Optional[dict] = None) -> dict:
+    """Find this activity's DetectorConfig by name; if the name is duplicated, also by title."""
+    names = activity_names(activity_name)
+    dets = [d for d in (detectors or []) if isinstance(d, dict)]
+    by_name = [d for d in dets if (d.get("name") or "") in names]
+    if not by_name:
+        graph = graph or {}
+        for n in _node_map(graph).values():
+            if (n.get("title") or "") in names and n.get("cid") not in (None, ""):
+                did = _as_long(n.get("cid"))
+                d = next((x for x in dets if _as_long(x.get("id")) == did), None)
+                if d:
+                    return d
+        return next((d for d in dets if (d.get("title") or "") in names), None) or {}
+    if len(by_name) == 1:
+        return by_name[0]
+    titled = [d for d in by_name if (d.get("title") or "") in names]
+    pool = titled or by_name
+    order = ordered_step_dids(graph or {})
+    if order:
+        rank = {did: i for i, did in enumerate(order)}
+        pool = sorted(pool, key=lambda d: rank.get(_as_long(d.get("id")), 10**9))
+    return pool[0] if pool else {}
+
+
+def _prop_num(cfg: dict, key: str) -> Optional[float]:
+    if not isinstance(cfg, dict):
+        return None
+    v = cfg.get(key)
+    if v is None or v == "":
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _prop_present(cfg: dict, key: str) -> bool:
+    return isinstance(cfg, dict) and key in cfg and cfg.get(key) not in (None, "")
+
+
+def _dump_num(v: Any) -> Any:
+    if v is None:
+        return None
+    try:
+        fv = float(v)
+    except (TypeError, ValueError):
+        return v
+    if fv.is_integer() and abs(fv) < 1e15:
+        return int(fv)
+    return fv
+
+
+def seed_work(self_cfg: dict, prev_work: Optional[float], wf_input: dict) -> float:
+    """Initial work: previous detector, else own config.work, else input.work / input.n, else 1."""
+    if prev_work is not None:
+        return prev_work
+    own = _prop_num(self_cfg, "work")
+    if own is not None:
+        return own
+    if isinstance(wf_input, dict):
+        w = _prop_num(wf_input, "work")
+        if w is not None:
+            return w
+        n = _prop_num(wf_input, "n")
+        if n is not None:
+            return n
+    return 1.0
+
+
+def transform_work(mode: str, prev_work: Optional[float], self_cfg: dict, wf_input: dict,
+                   elapsed_sec: float = 0.0) -> float:
+    """Apply this detector's work function to the previous detector's work."""
+    base = seed_work(self_cfg, prev_work, wf_input)
+    if mode == "mul10":
+        return base * 10.0
+    if mode == "add_time":
+        return base + float(elapsed_sec or 0.0)
+    if mode in ("copy", "seed"):
+        return base
+    return base
+
+
+def _schemas_of(view: dict) -> dict:
+    out = {}
+    for s in (view.get("schemas") or {}).values():
+        if isinstance(s, dict) and s.get("id") is not None:
+            out[_as_long(s.get("id"))] = s
+    return out
+
+
 def _detectors_of(view: dict) -> list:
+    """DetectorConfigs on this WorkflowConfig, with graph/schema title attached."""
+    cfg = view.get("config") or {}
+    graph = cfg.get("graph") or {}
+    schemas = _schemas_of(view)
+    title_by_cid = {}
+    for n in _node_map(graph).values():
+        if n.get("cid") not in (None, ""):
+            title_by_cid[_as_long(n.get("cid"))] = n.get("title") or ""
     out = []
     for d in (view.get("detectors") or {}).values():
         if not isinstance(d, dict):
             continue
         sch = d.get("schema") if isinstance(d.get("schema"), dict) else {}
         contract = d.get("contract") if isinstance(d.get("contract"), dict) else {}
-        cfg = d.get("config") if isinstance(d.get("config"), dict) else {}
+        cfg_obj = d.get("config") if isinstance(d.get("config"), dict) else {}
+        did = _as_long(d.get("id"))
+        sid = _as_long(sch.get("id"))
+        dsch = schemas.get(sid) or {}
+        title = title_by_cid.get(did) or dsch.get("title") or sch.get("name") or d.get("name") or ""
         out.append({
-            "id": d.get("id"),
-            "name": d.get("name"),
+            "id": did or d.get("id"),
+            "name": d.get("name") or "",
+            "title": title,
             "status": d.get("status"),
             "schema": sch.get("name"),
+            "schema_id": sid,
             "nid": sch.get("name") or d.get("name") or "",
             "contract_id": _as_long(contract.get("id")),
             "tags": d.get("tags") or [],
-            "severity": cfg.get("severity"),
+            "severity": cfg_obj.get("severity"),
+            "config": cfg_obj,
         })
     return out
 
 
 def _nodes_of(cfg: dict) -> list:
     nodes = []
-    for n in ((cfg.get("graph") or {}).get("nodes") or {}).values():
-        if not isinstance(n, dict):
-            continue
+    for n in _node_map((cfg or {}).get("graph") or {}).values():
         nodes.append({
             "id": n.get("id"),
             "title": n.get("title"),
@@ -337,60 +579,173 @@ def _nodes_of(cfg: dict) -> list:
 
 
 def started_from_view(cid: int, view: dict) -> dict:
-    """Snapshot of WorkflowConfig + detectors/nodes used by later activities for Event fields."""
+    """WorkflowConfig snapshot: full config, ordered detectors, graph, Event fields."""
     cfg = view.get("config", {}) or {}
+    graph = cfg.get("graph") or {}
+    detectors = _detectors_of(view)
     schemas = [{"id": s.get("id"), "name": s.get("name"), "title": s.get("title")}
                for s in (view.get("schemas") or {}).values() if isinstance(s, dict)]
+    human = find_self("DemoHuman", detectors, graph)
     return {
         "activity": "DemoStart",
         "cid": cid,
+        "config": cfg,
         "name": cfg.get("name"),
         "title": cfg.get("title"),
         "status": cfg.get("status"),
-        "detectors": _detectors_of(view),
+        "detectors": detectors,
         "nodes": _nodes_of(cfg),
+        "graph": graph,
+        "order": ordered_step_dids(graph),
+        "human": {"id": human.get("id"), "name": human.get("name"), "title": human.get("title")}
+                 if human.get("id") else None,
         "schemas": schemas,
         "input": _input_of(cfg),
         "wf": _event_ctx(cfg),
     }
 
 
+async def load_wconf(cid: int, wconf: Optional[dict] = None) -> dict:
+    """Re-read WorkflowConfig (entity=all) so previous detectors' writes are visible."""
+    try:
+        view = await fetch_config_view(cid, entity="all")
+        return started_from_view(cid, view)
+    except Exception as e:
+        activity.logger.warning("load_wconf cid=%s failed (%s) — using passed WorkflowConfig", cid, e)
+        if isinstance(wconf, dict) and (wconf.get("config") or wconf.get("wf") or wconf.get("detectors")):
+            return wconf
+        raise
+
+
 async def ensure_started(cid: int, started: Optional[dict]) -> dict:
-    """Use the DemoStart snapshot when present; otherwise re-read WorkflowConfig (entity=all)."""
-    if isinstance(started, dict) and isinstance(started.get("wf"), dict):
-        return started
-    view = await fetch_config_view(cid, entity="all")
-    return started_from_view(cid, view)
+    """Always refresh WorkflowConfig so chained DetectorConfig.config writes are visible."""
+    return await load_wconf(cid, started)
 
 
 def _detector_for_activity(started: dict, activity_name: str, did_hint: Optional[int] = None) -> dict:
-    """Map this activity to its DetectorConfig (DID = graph node.cid / DetectorConfig.id)."""
+    """Map this activity to its DetectorConfig (name, then title if the name is duplicated)."""
     detectors = started.get("detectors") or []
-    nodes = started.get("nodes") or []
-
-    def by_id(did: int) -> Optional[dict]:
-        return next((d for d in detectors if _as_long(d.get("id")) == did), None)
-
+    graph = started.get("graph") or {}
     if did_hint:
-        d = by_id(_as_long(did_hint))
+        d = next((x for x in detectors if _as_long(x.get("id")) == _as_long(did_hint)), None)
         if d:
             return d
         return {"id": _as_long(did_hint), "name": activity_name, "nid": activity_name, "schema": activity_name,
-                "contract_id": 0, "severity": None, "tags": []}
+                "title": activity_name, "contract_id": 0, "severity": None, "tags": [], "config": {}}
+    return find_self(activity_name, detectors, graph)
 
-    node = next((n for n in nodes if n.get("title") == activity_name and n.get("cid") not in (None, "")), None)
-    if node:
-        did = _as_long(node.get("cid"))
-        d = by_id(did)
-        if d:
-            return d
-        return {"id": did, "name": activity_name, "nid": activity_name, "schema": activity_name,
-                "contract_id": 0, "severity": None, "tags": []}
 
-    d = next((x for x in detectors
-              if x.get("name") == activity_name or x.get("schema") == activity_name or x.get("nid") == activity_name),
-             None)
-    return d or {}
+def _csv_ids(ids: list) -> str:
+    return ",".join(str(i) for i in ids if i not in (None, ""))
+
+
+def _one_id(ids: list) -> Any:
+    return ids[0] if ids else ""
+
+
+async def sync_detector_state(activity_name: str, cid: int, snap: dict, *,
+                              work_mode: str, elapsed_sec: float = 0.0,
+                              did_hint: Optional[int] = None) -> dict:
+    """Find this detector in the WorkflowConfig graph, chain `work`, write id/steps/prev/next."""
+    graph = snap.get("graph") or ((snap.get("config") or {}).get("graph") or {})
+    detectors = snap.get("detectors") or []
+    wf_input = snap.get("input") if isinstance(snap.get("input"), dict) else {}
+    det = _detector_for_activity(snap, activity_name, did_hint)
+    did = _as_long(det.get("id")) if det else 0
+    steps = ordered_step_dids(graph)
+    empty = {"id": did or "", "steps": _csv_ids(steps), "prev": "", "next": "", "work": None, "config": {}}
+    if not did:
+        activity.logger.warning("%s cid=%s: detector not found in WorkflowConfig (name/title)", activity_name, cid)
+        return empty
+
+    node = node_for_did(graph, did)
+    prevs, nexts = neighbor_dids(graph, _as_int_id(node.get("id"))) if node else ([], [])
+    prev_id, next_id = _one_id(prevs), _one_id(nexts)
+
+    self_dc: dict = {}
+    try:
+        self_dc = await fetch_detector_config(did)
+    except Exception as e:  # noqa: BLE001
+        activity.logger.warning("%s could not GET detector id=%s: %s", activity_name, did, e)
+        self_dc = {}
+    self_cfg = self_dc.get("config") if isinstance(self_dc.get("config"), dict) else dict(det.get("config") or {})
+
+    prev_work = None
+    prev_cfg: dict = {}
+    if prev_id:
+        try:
+            prev_dc = await fetch_detector_config(int(prev_id))
+            prev_cfg = prev_dc.get("config") if isinstance(prev_dc.get("config"), dict) else {}
+            prev_work = _prop_num(prev_cfg, "work")
+        except Exception as e:  # noqa: BLE001
+            activity.logger.warning("%s could not GET previous detector id=%s: %s", activity_name, prev_id, e)
+
+    new_work = transform_work(work_mode, prev_work, self_cfg, wf_input, elapsed_sec=elapsed_sec)
+    props: dict = {
+        "id": did,
+        "steps": _csv_ids(steps),
+        "prev": prev_id,
+        "next": next_id,
+        "work": _dump_num(new_work),
+    }
+
+    if activity_name in activity_names("DemoWork"):
+        if not _prop_present(self_cfg, "effort"):
+            props["effort"] = _dump_num(new_work)
+        else:
+            props["effort"] = self_cfg.get("effort")
+
+    if activity_name in activity_names("DemoReport"):
+        role = None
+        effort = None
+        human = find_self("DemoHuman", detectors, graph)
+        work_det = find_self("DemoWork", detectors, graph)
+        if human.get("id"):
+            try:
+                hcfg = (await fetch_detector_config(_as_long(human["id"]))).get("config") or {}
+                if _prop_present(hcfg, "role"):
+                    role = hcfg.get("role")
+            except Exception as e:  # noqa: BLE001
+                activity.logger.warning("%s could not GET DetectorHuman id=%s: %s", activity_name, human.get("id"), e)
+        if work_det.get("id"):
+            try:
+                wcfg = (await fetch_detector_config(_as_long(work_det["id"]))).get("config") or {}
+                if _prop_present(wcfg, "effort"):
+                    effort = wcfg.get("effort")
+            except Exception as e:  # noqa: BLE001
+                activity.logger.warning("%s could not GET DetectorWork id=%s: %s", activity_name, work_det.get("id"), e)
+        if role is not None:
+            props["role"] = role
+        if effort is not None:
+            props["effort"] = effort
+        if role is not None and effort is not None:
+            props["report"] = f"{role} + {effort}"
+        elif effort is not None:
+            props["report"] = str(effort)
+        elif role is not None:
+            props["report"] = str(role)
+
+    merged = dict(self_cfg)
+    merged.update(props)
+    try:
+        await _put(f"/detector/config/{did}", {"config": merged})
+    except Exception as e:  # noqa: BLE001 - state write must not fail the workflow
+        activity.logger.warning("%s PUT /detector/config/%s failed: %s", activity_name, did, e)
+
+    activity.logger.info(
+        "%s cid=%s detector id=%s name=%s title=%s steps=%s prev=%s next=%s work=%s",
+        activity_name, cid, did, det.get("name"), det.get("title"),
+        props.get("steps"), prev_id, next_id, props.get("work"),
+    )
+    print(f"[{activity_name}] STATE id={did} name={det.get('name')} title={det.get('title')} "
+          f"steps={props.get('steps')} prev={prev_id} next={next_id} work={props.get('work')}"
+          f"{(' report=' + str(props['report'])) if 'report' in props else ''}",
+          flush=True)
+    out = dict(props)
+    out["name"] = det.get("name")
+    out["title"] = det.get("title")
+    out["config"] = merged
+    return out
 
 
 def events_count() -> int:
@@ -481,30 +836,31 @@ async def emit_activity_events(activity_name: str, started: dict, did_hint: Opti
 @activity.defn(name="DemoStart")
 async def demo_start(cid: int) -> dict:
     _start("DemoStart", cid)
-    # entity=all: detectors (by cid) AND the graph (node titles). A human step may exist as a
-    # graph node without cid (stale/missing DetectorSchema sid) — the worker still has to see it.
+    # entity=all: WorkflowConfig + detectors (by cid) + graph (node titles / links).
     view = await fetch_config_view(cid, entity="all")
     result = started_from_view(cid, view)
     activity.logger.info(
-        "DemoStart cid=%s name=%s title=%s status=%s oid=%s pid=%s wid=%s rid=%s detectors=%s nodes=%s",
+        "DemoStart cid=%s name=%s title=%s status=%s oid=%s pid=%s wid=%s rid=%s order=%s detectors=%s nodes=%s",
         cid, result.get("name"), result.get("title"), result.get("status"),
         (result.get("wf") or {}).get("oid"), (result.get("wf") or {}).get("pid"),
         (result.get("wf") or {}).get("wid"), (result.get("wf") or {}).get("rid"),
-        result.get("detectors"), result.get("nodes"),
+        result.get("order"), result.get("detectors"), result.get("nodes"),
     )
+    result["state"] = await sync_detector_state("DemoStart", cid, result, work_mode="seed")
     result["events"] = await emit_activity_events("DemoStart", result)
-    _end("DemoStart", cid)
+    _end("DemoStart", cid, f"order={result.get('order')}")
     return result
 
 
 @activity.defn(name="DemoWork")
-async def demo_work(cid: int, started: Optional[dict] = None) -> dict:
+async def demo_work(cid: int, wconf: Optional[dict] = None) -> dict:
     _start("DemoWork", cid)
-    snap = await ensure_started(cid, started)
-    wf_input = snap.get("input") if isinstance(snap.get("input"), dict) else _input_of({})
+    snap = await load_wconf(cid, wconf)
+    wf_input = snap.get("input") if isinstance(snap.get("input"), dict) else {}
     if not wf_input:
         cfg = await fetch_config(cid)
         wf_input = _input_of(cfg)
+        snap["input"] = wf_input
     try:
         n = int(wf_input.get("n", 0))
     except (ValueError, TypeError):
@@ -513,43 +869,49 @@ async def demo_work(cid: int, started: Optional[dict] = None) -> dict:
     if n:
         activity.logger.info("DemoWork cid=%s sleeping n=%s seconds", cid, n)
         await asyncio.sleep(n)
+    state = await sync_detector_state("DemoWork", cid, snap, work_mode="mul10")
     result = {
         "activity": "DemoWork",
         "cid": cid,
         "input": wf_input,
         "slept": n,
+        "state": state,
         "events": await emit_activity_events("DemoWork", snap),
     }
-    _end("DemoWork", cid, f"(slept {n}s)")
+    _end("DemoWork", cid, f"(slept {n}s work={state.get('work')})")
     return result
 
 
 @activity.defn(name="DemoReport")
-async def demo_report(cid: int, work: dict, started: Optional[dict] = None) -> dict:
+async def demo_report(cid: int, wconf: Optional[dict] = None, work: Optional[dict] = None) -> dict:
     _start("DemoReport", cid)
-    snap = await ensure_started(cid, started)
+    snap = await load_wconf(cid, wconf)
+    state = await sync_detector_state("DemoReport", cid, snap, work_mode="copy")
     report = {
         "activity": "DemoReport",
         "cid": cid,
         "workflow": snap.get("name") or (snap.get("wf") or {}).get("wna"),
         "title": snap.get("title") or (snap.get("wf") or {}).get("wti"),
         "work": work,
+        "state": state,
         "ok": True,
         "events": await emit_activity_events("DemoReport", snap),
     }
     activity.logger.info("DemoReport cid=%s report=%s", cid, report)
-    _end("DemoReport", cid)
+    _end("DemoReport", cid, f"report={state.get('report')} work={state.get('work')}")
     return report
 
 
 @activity.defn(name="DemoHuman")
-async def demo_human(cid: int, detector_id: int = 0, started: Optional[dict] = None, poll_sec: int = 3) -> dict:
+async def demo_human(cid: int, wconf: Optional[dict] = None, detector_id: int = 0, poll_sec: int = 3) -> dict:
     """Human-gated step, LONG-RUNNING so it is visible in the engine (mapped to the DemoHuman
     DetectorConfig) while it waits. The wait loop ONLY heartbeats - it does NOT read the config. The
     workflow RELEASES it (cancels it) when the CONTINUE signal arrives; ONLY THEN does it re-read the
-    DetectorConfig fresh (it may have been edited while waiting) and print it.
+    WorkflowConfig / DetectorConfig (role may have been edited while waiting), write work += wait
+    seconds, and print it.
     `detector_id` may be 0 when the graph node has no cid (unresolved DetectorSchema)."""
     _start("DemoHuman", cid)
+    t0 = time.monotonic()
     poll = 0
     try:
         while True:
@@ -559,6 +921,7 @@ async def demo_human(cid: int, detector_id: int = 0, started: Optional[dict] = N
             await asyncio.sleep(max(1, poll_sec))
     except asyncio.CancelledError:
         pass
+    elapsed = time.monotonic() - t0
     dc = {}
     if detector_id:
         try:
@@ -566,21 +929,28 @@ async def demo_human(cid: int, detector_id: int = 0, started: Optional[dict] = N
         except Exception as e:  # noqa: BLE001 - node may have no cid / detector may be gone
             activity.logger.warning("DemoHuman could not re-read detector id=%s: %s", detector_id, e)
     activity.logger.info(
-        "DemoHuman RELEASED cid=%s (CONTINUE) detector id=%s name=%s status=%s config=%s",
-        cid, dc.get("id") or detector_id, dc.get("name"), dc.get("status"), dc.get("config"),
+        "DemoHuman RELEASED cid=%s (CONTINUE) elapsed=%.3fs detector id=%s name=%s status=%s config=%s",
+        cid, elapsed, dc.get("id") or detector_id, dc.get("name"), dc.get("status"), dc.get("config"),
     )
     eids = []
+    state = {}
     try:
-        snap = await asyncio.shield(ensure_started(cid, started))
-        eids = await asyncio.shield(emit_activity_events("DemoHuman", snap, did_hint=detector_id or None))
+        snap = await asyncio.shield(load_wconf(cid, wconf))
+        state = await asyncio.shield(sync_detector_state(
+            "DemoHuman", cid, snap, work_mode="add_time", elapsed_sec=elapsed,
+            did_hint=detector_id or None,
+        ))
+        eids = await asyncio.shield(emit_activity_events("DemoHuman", snap, did_hint=state.get("id") or detector_id or None))
     except Exception as e:  # noqa: BLE001 - cancellation / event POST must not hide the release
-        activity.logger.warning("DemoHuman events failed: %s", e)
-    _end("DemoHuman", cid, "(released by CONTINUE)")
+        activity.logger.warning("DemoHuman events/state failed: %s", e)
+    _end("DemoHuman", cid, f"(released by CONTINUE elapsed={elapsed:.3f}s work={state.get('work')})")
     return {
         "activity": "DemoHuman",
         "cid": cid,
         "released": True,
         "polls": poll,
+        "elapsed": elapsed,
+        "state": state,
         "events": eids,
         "detector": {"id": dc.get("id") or detector_id, "name": dc.get("name"), "status": dc.get("status"), "config": dc.get("config")},
     }
