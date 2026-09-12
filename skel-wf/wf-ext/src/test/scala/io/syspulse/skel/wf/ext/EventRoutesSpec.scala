@@ -71,6 +71,7 @@ class EventRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest 
     req ~> addHeader(Authorization(OAuth2BearerToken(jwt)))
 
   val adminJwtTok = createJwt("", Seq(config.adminRole))
+  val serviceJwtTok = createJwt("", Seq(config.serviceRole))
   val userJwt490 = createJwt("490", Seq("extractor-user"))
 
   def ev(
@@ -190,10 +191,10 @@ class EventRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest 
       }
     }
 
-    "default sid to WORKFLOW when omitted" in {
+    "default sid to Alert.DEF_SID when omitted" in {
       val req = ev("e-sid").copy(sid = None)
       withAuth(adminJwtTok)(Post("/event", req)) ~> apiRoutes ~> check {
-        responseAs[Alerts].events.head.sid shouldBe "WORKFLOW"
+        responseAs[Alerts].events.head.sid shouldBe Alert.DEF_SID
       }
     }
 
@@ -411,13 +412,12 @@ class EventRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest 
   }
 
   "Event oid auth" should {
-    "let a user create/query only their oid and hide others" in {
-      withAuth(adminJwtTok)(Post("/event", ev("auth-other", oid = 999L))) ~> apiRoutes ~> check {
+    "let a user query only their oid and hide others" in {
+      withAuth(adminJwtTok)(Post("/event", Seq(
+        ev("auth-other", oid = 999L),
+        ev("auth-mine", oid = 490L),
+      ).toJson)) ~> apiRoutes ~> check {
         status shouldBe StatusCodes.OK
-      }
-      withAuth(userJwt490)(Post("/event?oid=490", ev("auth-mine", oid = 490L))) ~> apiRoutes ~> check {
-        status shouldBe StatusCodes.OK
-        responseAs[Alerts].events.head.teid shouldBe 490L
       }
       withAuth(userJwt490)(Get("/event?oid=490&size=100")) ~> apiRoutes ~> check {
         val eids = responseAs[Alerts].events.map(_.eid)
@@ -429,8 +429,77 @@ class EventRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest 
       }
     }
 
+    "reject user create and delete (admin|service only)" in {
+      withAuth(userJwt490)(Post("/event?oid=490", ev("auth-user-create", oid = 490L))) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.Forbidden
+      }
+      withAuth(adminJwtTok)(Post("/event", ev("auth-del", oid = 490L))) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.OK
+      }
+      withAuth(userJwt490)(Delete("/event/22587:auth-del?oid=490")) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.Forbidden
+      }
+      withAuth(userJwt490)(Delete("/event/eid/auth-del?oid=490")) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.Forbidden
+      }
+      withAuth(userJwt490)(Delete("/event?eid=auth-del&oid=490")) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.Forbidden
+      }
+    }
+
+    "let a service role create Events" in {
+      withAuth(serviceJwtTok)(Post("/event", ev("auth-svc", oid = 490L))) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.OK
+        responseAs[Alerts].events.head.teid shouldBe 490L
+      }
+    }
+
+    "reject unauthenticated query/get" in {
+      Get("/event?oid=490") ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.Unauthorized
+      }
+      Get("/event/22587:auth-mine") ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.Unauthorized
+      }
+      Get("/event/eid/auth-mine") ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.Unauthorized
+      }
+    }
+
+    "reject user oid mismatch on query/get (canAccessOid)" in {
+      withAuth(userJwt490)(Get("/event?oid=999")) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.Forbidden
+      }
+      withAuth(userJwt490)(Get("/event/22587:auth-mine?oid=999")) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.Forbidden
+      }
+      withAuth(userJwt490)(Get("/event/eid/auth-mine?oid=999")) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.Forbidden
+      }
+    }
+
+    "let a user get own Event by Elastic key and eid" in {
+      withAuth(adminJwtTok)(Post("/event", ev("auth-get", oid = 490L))) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.OK
+      }
+      withAuth(userJwt490)(Get("/event/22587:auth-get?oid=490")) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.OK
+        responseAs[Alert].eid shouldBe "auth-get"
+      }
+      withAuth(userJwt490)(Get("/event/eid/auth-get?oid=490")) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.OK
+        responseAs[Alerts].events.head.eid shouldBe "auth-get"
+      }
+    }
+
     "reject user without oid" in {
       withAuth(userJwt490)(Get("/event")) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.Forbidden
+      }
+      withAuth(userJwt490)(Get("/event/22587:auth-mine")) ~> apiRoutes ~> check {
+        status shouldBe StatusCodes.Forbidden
+      }
+      withAuth(userJwt490)(Get("/event/eid/auth-mine")) ~> apiRoutes ~> check {
         status shouldBe StatusCodes.Forbidden
       }
     }

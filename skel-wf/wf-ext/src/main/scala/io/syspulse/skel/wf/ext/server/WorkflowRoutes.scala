@@ -78,6 +78,7 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
   // ================================================================ authorization
   // Rules:
   //  - Schema (WorkflowSchema/DetectorSchema): GET = any authenticated user; POST/PUT/DELETE = admin|service
+  //  - Events: GET = authenticate + canAccessOid (user needs matching ?oid=; admin|service unrestricted); POST/DELETE = admin|service
   //  - WorkflowConfig / DetectorConfig:
   //      * optional `?oid=` / `?pid=` API params (pid filters project; oid is authorization scope)
   //      * user: `oid` MUST be present and equal JWT owner; JWT always overrides oid for Store/create
@@ -698,13 +699,13 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
   }
 
   // ================================================================ event / alert routes
-  // POST   /event                  create one Event or an array (overwrite by _id={did}:{eid})
+  // POST   /event                  create (admin|service): one Event or an array (overwrite by _id={did}:{eid})
   // GET    /event                  query ts0,ts1,oid,pid,did,cid,wid,sid,from,size
   // GET    /event/{id}             by Elastic key (_id)
   // GET    /event/eid/{eid}        by Alert eid
-  // DELETE /event/{id}             by Elastic key
-  // DELETE /event/eid/{eid}        by Alert eid
-  // DELETE /event?eid=             by Alert eid (query)
+  // DELETE /event/{id}             by Elastic key (admin|service)
+  // DELETE /event/eid/{eid}        by Alert eid (admin|service)
+  // DELETE /event?eid=             by Alert eid query (admin|service)
 
   private def parseOwnerLong(s: Option[String]): Either[String, Option[Long]] = s match {
     case None => Right(None)
@@ -716,61 +717,50 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
       }
   }
 
-  private def withEventOid(oidQ: Option[String])(inner: Option[Long] => Route): Route =
-    authenticate()(authn => authorize(canAccessOid(authn, oidQ)) {
-      parseOwnerLong(storeOid(authn, oidQ)) match {
+  /** Event create/delete: admin|service only. Optional `?oid=` is parsed as teid filter/override. */
+  private def withAdminEventOid(oidQ: Option[String])(inner: Option[Long] => Route): Route =
+    authAdminService {
+      parseOwnerLong(oidQ) match {
         case Left(err)  => complete(StatusCodes.BadRequest -> err)
         case Right(oid) => inner(oid)
       }
-    })
+    }
 
   @POST @Path("/event") @Consumes(Array(MediaType.APPLICATION_JSON)) @Produces(Array(MediaType.APPLICATION_JSON))
-  @Operation(tags = Array("event"), summary = "Create Events (array or single). Same eid+did overwrites.",
+  @Operation(tags = Array("event"), summary = "Create Events (admin|service). Array or single. Same eid+did overwrites.",
     requestBody = new RequestBody(content = Array(new Content(schema = new Schema(implementation = classOf[EventCreateReq])))),
     responses = Array(new ApiResponse(responseCode = "200", description = "created alerts",
       content = Array(new Content(schema = new Schema(implementation = classOf[Alerts]))))))
   def createEventsRoute() = post {
     parameters("oid".?) { oidQ =>
-      entity(as[JsValue]) { js =>
-        Try {
-          js match {
-            case a: JsArray  => a.elements.map(_.convertTo[EventCreateReq]).toSeq
-            case o: JsObject => Seq(o.convertTo[EventCreateReq])
-            case other       => throw new IllegalArgumentException(s"Event body must be an object or array, got ${other.compactPrint.take(80)}")
-          }
-        } match {
-          case Failure(e) => complete(StatusCodes.BadRequest -> e.getMessage)
-          case Success(reqs) =>
-            val oidForAuth = oidQ.orElse(reqs.headOption.map(_.oid.toString))
-            authenticate()(authn => authorize(canAccessOid(authn, oidForAuth)) {
-              parseOwnerLong(storeOid(authn, oidForAuth)) match {
-                case Left(err) => complete(StatusCodes.BadRequest -> err)
-                case Right(teid) =>
-                  val stamped =
-                    if (canAccessAdmin(authn)) {
-                      // admin: ?oid= overrides every Event; otherwise keep each body oid
-                      oidQ.filter(_.trim.nonEmpty).flatMap(s => Try(s.trim.toLong).toOption) match {
-                        case Some(t) => reqs.map(_.copy(oid = t))
-                        case None    => reqs
-                      }
-                    } else teid match {
-                      case Some(t) => reqs.map(_.copy(oid = t))
-                      case None    => reqs
-                    }
-                  complete(createEvents(stamped))
+      withAdminEventOid(oidQ) { teid =>
+        entity(as[JsValue]) { js =>
+          Try {
+            js match {
+              case a: JsArray  => a.elements.map(_.convertTo[EventCreateReq]).toSeq
+              case o: JsObject => Seq(o.convertTo[EventCreateReq])
+              case other       => throw new IllegalArgumentException(s"Event body must be an object or array, got ${other.compactPrint.take(80)}")
+            }
+          } match {
+            case Failure(e) => complete(StatusCodes.BadRequest -> e.getMessage)
+            case Success(reqs) =>
+              val stamped = teid match {
+                case Some(t) => reqs.map(_.copy(oid = t))
+                case None    => reqs
               }
-            })
+              complete(createEvents(stamped))
+          }
         }
       }
     }
   }
 
   @GET @Path("/event") @Produces(Array(MediaType.APPLICATION_JSON))
-  @Operation(tags = Array("event"), summary = "Query Events",
+  @Operation(tags = Array("event"), summary = "Query Events (authenticated, oid-authorized)",
     parameters = Array(
       new Parameter(name = "ts0", in = ParameterIn.QUERY, description = "from timestamp (epoch ms)"),
       new Parameter(name = "ts1", in = ParameterIn.QUERY, description = "to timestamp (epoch ms)"),
-      new Parameter(name = "oid", in = ParameterIn.QUERY, description = "tenant id (required for users)"),
+      new Parameter(name = "oid", in = ParameterIn.QUERY, description = "tenant id (required for users, must match JWT; admin|service may omit or set any)"),
       new Parameter(name = "pid", in = ParameterIn.QUERY, description = "project id"),
       new Parameter(name = "did", in = ParameterIn.QUERY, description = "detector id"),
       new Parameter(name = "cid", in = ParameterIn.QUERY, description = "contract id"),
@@ -785,48 +775,66 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
                "cid".as[Long].?, "wid".as[Long].?,
                "sid".?, "ts0".as[Long].?, "ts1".as[Long].?) {
       (from, size, oidQ, pid, did, cid, wid, sid, ts0, ts1) =>
-        withEventOid(oidQ) { oid =>
-          complete(queryEvents(EventQuery(
-            ts0 = ts0, ts1 = ts1, oid = oid, pid = pid, did = did, cid = cid, wid = wid,
-            sid = sid.map(_.trim).filter(_.nonEmpty), from = from, size = size)))
-        }
+        authenticate()(authn => authorize(canAccessOid(authn, oidQ)) {
+          parseOwnerLong(storeOid(authn, oidQ)) match {
+            case Left(err) => complete(StatusCodes.BadRequest -> err)
+            case Right(oid) =>
+              complete(queryEvents(EventQuery(
+                ts0 = ts0, ts1 = ts1, oid = oid, pid = pid, did = did, cid = cid, wid = wid,
+                sid = sid.map(_.trim).filter(_.nonEmpty), from = from, size = size)))
+          }
+        })
     }
   }
 
   def deleteEventsByEidQueryRoute() = delete {
     parameters("oid".?, "eid") { (oidQ, eid) =>
-      withEventOid(oidQ) { oid => complete(deleteEventsByEid(eid, oid)) }
+      withAdminEventOid(oidQ) { oid => complete(deleteEventsByEid(eid, oid)) }
     }
   }
 
   @GET @Path("/event/{id}") @Produces(Array(MediaType.APPLICATION_JSON))
-  @Operation(tags = Array("event"), summary = "Get Event by Elastic key (_id = did:eid)",
+  @Operation(tags = Array("event"), summary = "Get Event by Elastic key (_id = did:eid) (authenticated, oid-authorized)",
     parameters = Array(
       new Parameter(name = "id", in = ParameterIn.PATH, description = "Elastic _id"),
-      new Parameter(name = "oid", in = ParameterIn.QUERY, description = "tenant id (required for users)")),
+      new Parameter(name = "oid", in = ParameterIn.QUERY, description = "tenant id (required for users, must match JWT; admin|service may omit or set any)")),
     responses = Array(new ApiResponse(responseCode = "200", description = "alert",
       content = Array(new Content(schema = new Schema(implementation = classOf[Alert]))))))
   def getEventByIdRoute(id: String) = get {
-    parameter("oid".?) { oidQ => withEventOid(oidQ) { oid => complete(getEventById(id, oid)) } }
+    parameter("oid".?) { oidQ =>
+      authenticate()(authn => authorize(canAccessOid(authn, oidQ)) {
+        parseOwnerLong(storeOid(authn, oidQ)) match {
+          case Left(err)  => complete(StatusCodes.BadRequest -> err)
+          case Right(oid) => complete(getEventById(id, oid))
+        }
+      })
+    }
   }
 
   def deleteEventByIdRoute(id: String) = delete {
-    parameter("oid".?) { oidQ => withEventOid(oidQ) { oid => complete(deleteEventById(id, oid)) } }
+    parameter("oid".?) { oidQ => withAdminEventOid(oidQ) { oid => complete(deleteEventById(id, oid)) } }
   }
 
   @GET @Path("/event/eid/{eid}") @Produces(Array(MediaType.APPLICATION_JSON))
-  @Operation(tags = Array("event"), summary = "Get Events by Alert eid",
+  @Operation(tags = Array("event"), summary = "Get Events by Alert eid (authenticated, oid-authorized)",
     parameters = Array(
       new Parameter(name = "eid", in = ParameterIn.PATH, description = "Alert eid"),
-      new Parameter(name = "oid", in = ParameterIn.QUERY, description = "tenant id (required for users)")),
+      new Parameter(name = "oid", in = ParameterIn.QUERY, description = "tenant id (required for users, must match JWT; admin|service may omit or set any)")),
     responses = Array(new ApiResponse(responseCode = "200", description = "alerts",
       content = Array(new Content(schema = new Schema(implementation = classOf[Alerts]))))))
   def getEventsByEidRoute(eid: String) = get {
-    parameter("oid".?) { oidQ => withEventOid(oidQ) { oid => complete(getEventsByEid(eid, oid)) } }
+    parameter("oid".?) { oidQ =>
+      authenticate()(authn => authorize(canAccessOid(authn, oidQ)) {
+        parseOwnerLong(storeOid(authn, oidQ)) match {
+          case Left(err)  => complete(StatusCodes.BadRequest -> err)
+          case Right(oid) => complete(getEventsByEid(eid, oid))
+        }
+      })
+    }
   }
 
   def deleteEventsByEidRoute(eid: String) = delete {
-    parameter("oid".?) { oidQ => withEventOid(oidQ) { oid => complete(deleteEventsByEid(eid, oid)) } }
+    parameter("oid".?) { oidQ => withAdminEventOid(oidQ) { oid => complete(deleteEventsByEid(eid, oid)) } }
   }
 
   val corsAllow = CorsSettings(system.classicSystem)
