@@ -54,10 +54,16 @@ object Alert {
     val sid = req.sid.map(_.trim).filter(_.nonEmpty).getOrElse(DEF_SID)
     val wna = req.wna.orElse(wconf.map(_.name))
     val wti = req.wti.orElse(wconf.map(_.title))
-    val extra = scala.collection.mutable.ListBuffer[(String, JsValue)]("wid" -> JsNumber(req.wid))
-    wna.foreach(v => extra += ("wna" -> JsString(v)))
-    wti.foreach(v => extra += ("wti" -> JsString(v)))
+    val extra = scala.collection.mutable.ListBuffer[(String, JsValue)]("_wid" -> JsNumber(req.wid))
+    wna.foreach(v => extra += ("_wna" -> JsString(v)))
+    wti.foreach(v => extra += ("_wti" -> JsString(v)))
+        
+    req.rid.foreach(v => extra += ("_rid" -> JsString(v)))
+    // try to add local link to meta
+    extra += ("ref" -> JsString(s"/workflows/${req.wid}/view"))
+    
     val meta = JsObject(req.meta.getOrElse(JsObject.empty).fields ++ extra.toMap)
+
     Alert(
       id = elasticId(req.did, req.eid),
       ts = req.ts,

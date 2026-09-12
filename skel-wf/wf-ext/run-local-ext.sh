@@ -13,6 +13,6 @@ exec ./run-wf.sh \
    --jwt.uri=https://auth.dev.extractor.live/realms/hacken/.well-known/openid-configuration \
    --datastore="$DATASTORE" \
    --engine.uri="temporal://" \
-   --engine.url="http://localhost:8080" \
+   --engine.url="http://localhost:8233" \
    --elastic.uri="http://localhost:9200" \
    "$@"

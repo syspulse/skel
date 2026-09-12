@@ -57,7 +57,7 @@ Every activity:
 | DemoStart / DetectorStart | seed: own `work`, else input `work`, else input `n`, else `1` |
 | DemoWork / DetectorWork | previous `work * 10` (also writes `effort` if it was empty) |
 | DemoHuman / DetectorHuman | previous `work` + seconds from activity start until the `CONTINUE` signal |
-| DemoReport / DetectorReport | previous `work` unchanged |
+| DemoReport / DetectorReport | **previous graph step's** `work` unchanged (DemoHuman when that is prev, not only DemoWork) |
 
 DemoReport also reads **DetectorHuman.role** (if that detector exists and `role` is set) and
 **DetectorWork.effort**, copies them onto itself, and sets:

@@ -14,8 +14,10 @@ name is duplicated (graph node title / DetectorSchema.title). It then writes Det
              DemoStart / DetectorStart   seed (own work, input.work, or input.n)
              DemoWork  / DetectorWork    previous work * 10  (also writes effort if missing)
              DemoHuman / DetectorHuman   previous work + seconds from activity start to CONTINUE
-             DemoReport / DetectorReport previous work unchanged; copies DetectorHuman.role (if
-                                         found) and DetectorWork.effort; report = "role + effort"
+             DemoReport / DetectorReport previous step's work unchanged (whatever activity
+                                         that previous step is — DemoHuman, DemoWork, …);
+                                         also copies DetectorHuman.role (if found) and DetectorWork.effort;
+                                         report = "role + effort"
 
 Token resolution (first hit wins): `env://ACCESS_TOKEN`, `file://ACCESS_TOKEN`, then
 `--auth.user=env://VAR|file://path`. Event create uses the *admin* token the same way.
@@ -432,6 +434,25 @@ def neighbor_dids(graph: dict, node_id: int) -> tuple:
     return prevs, nexts
 
 
+def prev_step_did(graph: dict, self_did: int) -> Optional[int]:
+    """Previous graph step's DetectorConfig.id, regardless of that step's activity type.
+
+    Prefers an incoming link; if the previous node has no cid (or links are missing),
+    falls back to the detector immediately before `self_did` in topological order.
+    """
+    node = node_for_did(graph, self_did)
+    if node:
+        prevs, _ = neighbor_dids(graph, _as_int_id(node.get("id")))
+        if prevs:
+            return int(prevs[0])
+    steps = ordered_step_dids(graph)
+    try:
+        i = steps.index(self_did)
+    except ValueError:
+        return None
+    return steps[i - 1] if i > 0 else None
+
+
 def node_for_did(graph: dict, did: int) -> dict:
     for n in _node_map(graph).values():
         if _as_long(n.get("cid")) == did:
@@ -464,6 +485,19 @@ def find_self(activity_name: str, detectors: list, graph: Optional[dict] = None)
     return pool[0] if pool else {}
 
 
+def _as_cfg(v: Any) -> dict:
+    """DetectorConfig.config may be a dict or a JSON string depending on the store."""
+    if isinstance(v, dict):
+        return v
+    if isinstance(v, str) and v.strip():
+        try:
+            parsed = json.loads(v)
+            return parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
 def _prop_num(cfg: dict, key: str) -> Optional[float]:
     if not isinstance(cfg, dict):
         return None
@@ -474,6 +508,17 @@ def _prop_num(cfg: dict, key: str) -> Optional[float]:
         return float(v)
     except (TypeError, ValueError):
         return None
+
+
+def work_of(dc: Any) -> Optional[float]:
+    """Read DetectorConfig.config.work from any previous step (DemoHuman, DemoWork, …)."""
+    if not isinstance(dc, dict):
+        return None
+    cfg = _as_cfg(dc.get("config"))
+    w = _prop_num(cfg, "work")
+    if w is not None:
+        return w
+    return _prop_num(dc, "work")
 
 
 def _prop_present(cfg: dict, key: str) -> bool:
@@ -510,14 +555,19 @@ def seed_work(self_cfg: dict, prev_work: Optional[float], wf_input: dict) -> flo
 
 
 def transform_work(mode: str, prev_work: Optional[float], self_cfg: dict, wf_input: dict,
-                   elapsed_sec: float = 0.0) -> float:
-    """Apply this detector's work function to the previous detector's work."""
+                   elapsed_sec: float = 0.0) -> Optional[float]:
+    """Apply this detector's work function to the previous detector's work.
+
+    `copy` (DemoReport) is the previous step's `work` as-is — any activity type, no input seed.
+    """
+    if mode == "copy":
+        return prev_work
     base = seed_work(self_cfg, prev_work, wf_input)
     if mode == "mul10":
         return base * 10.0
     if mode == "add_time":
         return base + float(elapsed_sec or 0.0)
-    if mode in ("copy", "seed"):
+    if mode == "seed":
         return base
     return base
 
@@ -545,7 +595,7 @@ def _detectors_of(view: dict) -> list:
             continue
         sch = d.get("schema") if isinstance(d.get("schema"), dict) else {}
         contract = d.get("contract") if isinstance(d.get("contract"), dict) else {}
-        cfg_obj = d.get("config") if isinstance(d.get("config"), dict) else {}
+        cfg_obj = _as_cfg(d.get("config"))
         did = _as_long(d.get("id"))
         sid = _as_long(sch.get("id"))
         dsch = schemas.get(sid) or {}
@@ -660,7 +710,10 @@ async def sync_detector_state(activity_name: str, cid: int, snap: dict, *,
 
     node = node_for_did(graph, did)
     prevs, nexts = neighbor_dids(graph, _as_int_id(node.get("id"))) if node else ([], [])
-    prev_id, next_id = _one_id(prevs), _one_id(nexts)
+    prev_id = prev_step_did(graph, did)
+    if prev_id is None:
+        prev_id = _one_id(prevs) or ""
+    next_id = _one_id(nexts)
 
     self_dc: dict = {}
     try:
@@ -668,15 +721,16 @@ async def sync_detector_state(activity_name: str, cid: int, snap: dict, *,
     except Exception as e:  # noqa: BLE001
         activity.logger.warning("%s could not GET detector id=%s: %s", activity_name, did, e)
         self_dc = {}
-    self_cfg = self_dc.get("config") if isinstance(self_dc.get("config"), dict) else dict(det.get("config") or {})
+    self_cfg = _as_cfg(self_dc.get("config")) or _as_cfg(det.get("config"))
 
     prev_work = None
-    prev_cfg: dict = {}
+    prev_dc: dict = {}
+    prev_name = ""
     if prev_id:
         try:
             prev_dc = await fetch_detector_config(int(prev_id))
-            prev_cfg = prev_dc.get("config") if isinstance(prev_dc.get("config"), dict) else {}
-            prev_work = _prop_num(prev_cfg, "work")
+            prev_name = prev_dc.get("name") or ""
+            prev_work = work_of(prev_dc)
         except Exception as e:  # noqa: BLE001
             activity.logger.warning("%s could not GET previous detector id=%s: %s", activity_name, prev_id, e)
 
@@ -684,9 +738,11 @@ async def sync_detector_state(activity_name: str, cid: int, snap: dict, *,
     props: dict = {
         "id": did,
         "steps": _csv_ids(steps),
-        "prev": prev_id,
+        "prev": prev_id if prev_id not in (None, "") else "",
         "next": next_id,
-        "work": _dump_num(new_work),
+        "work": _dump_num(new_work) if new_work is not None else "",
+        "prev_name": prev_name,
+        "prev_work": _dump_num(prev_work) if prev_work is not None else "",
     }
 
     if activity_name in activity_names("DemoWork"):
@@ -702,14 +758,14 @@ async def sync_detector_state(activity_name: str, cid: int, snap: dict, *,
         work_det = find_self("DemoWork", detectors, graph)
         if human.get("id"):
             try:
-                hcfg = (await fetch_detector_config(_as_long(human["id"]))).get("config") or {}
+                hcfg = _as_cfg((await fetch_detector_config(_as_long(human["id"]))).get("config"))
                 if _prop_present(hcfg, "role"):
                     role = hcfg.get("role")
             except Exception as e:  # noqa: BLE001
                 activity.logger.warning("%s could not GET DetectorHuman id=%s: %s", activity_name, human.get("id"), e)
         if work_det.get("id"):
             try:
-                wcfg = (await fetch_detector_config(_as_long(work_det["id"]))).get("config") or {}
+                wcfg = _as_cfg((await fetch_detector_config(_as_long(work_det["id"]))).get("config"))
                 if _prop_present(wcfg, "effort"):
                     effort = wcfg.get("effort")
             except Exception as e:  # noqa: BLE001
@@ -733,12 +789,13 @@ async def sync_detector_state(activity_name: str, cid: int, snap: dict, *,
         activity.logger.warning("%s PUT /detector/config/%s failed: %s", activity_name, did, e)
 
     activity.logger.info(
-        "%s cid=%s detector id=%s name=%s title=%s steps=%s prev=%s next=%s work=%s",
+        "%s cid=%s detector id=%s name=%s title=%s steps=%s prev=%s (%s) prev.work=%s next=%s work=%s",
         activity_name, cid, did, det.get("name"), det.get("title"),
-        props.get("steps"), prev_id, next_id, props.get("work"),
+        props.get("steps"), prev_id, prev_name or "?", props.get("prev_work"), next_id, props.get("work"),
     )
     print(f"[{activity_name}] STATE id={did} name={det.get('name')} title={det.get('title')} "
-          f"steps={props.get('steps')} prev={prev_id} next={next_id} work={props.get('work')}"
+          f"steps={props.get('steps')} prev={prev_id}({prev_name or '?'}) prev.work={props.get('prev_work')} "
+          f"next={next_id} work={props.get('work')}"
           f"{(' report=' + str(props['report'])) if 'report' in props else ''}",
           flush=True)
     out = dict(props)
@@ -892,7 +949,9 @@ async def demo_report(cid: int, wconf: Optional[dict] = None, work: Optional[dic
         "cid": cid,
         "workflow": snap.get("name") or (snap.get("wf") or {}).get("wna"),
         "title": snap.get("title") or (snap.get("wf") or {}).get("wti"),
-        "work": work,
+        # previous graph step's DetectorConfig.config.work (DemoHuman when that is prev, else DemoWork, …)
+        "work": state.get("work"),
+        "prev": {"id": state.get("prev"), "name": state.get("prev_name"), "work": state.get("prev_work")},
         "state": state,
         "ok": True,
         "events": await emit_activity_events("DemoReport", snap),
