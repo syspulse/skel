@@ -14,6 +14,7 @@ import io.syspulse.skel.wf.ext.dsl.AssemblyDSL
 import io.syspulse.skel.wf.ext.engine.{Engine, EngineMapper, EngineWorkflow, EngineStatus, WorkflowRuntimeView, TrackMapper}
 import io.syspulse.skel.wf.ext.event.ElasticClients
 import io.syspulse.skel.uri.ElasticURI
+import io.syspulse.skel.wf.ext.syslog.{SyslogClient, SyslogOp}
 import io.hacken.ext.wf.{WorkflowConfig, WorkflowSchema, WorkflowStatus}
 import io.hacken.ext.detector.DetectorConfig
 
@@ -49,16 +50,24 @@ case class Config(
 
   elasticUri: String = "es://", // --elasticUri : OpenSearch URI (es://, ess://, http://, https://). Default index detector-alert-search
 
+  syslogUri: String = "none://", // --syslog.uri : none:// | stderr:// | http(s)://
+  syslogAuth: String = "file://ACCESS_TOKEN_DEV_ADMIN", // --syslog.auth : file://path | raw token
+
   cmd: String = "server",
   params: Seq[String] = Seq(),
 )
 
 object App extends skel.Server {
 
+  def syslogAuth(uri: String): String = uri.split("://").toList match {
+    case "file" :: path :: Nil => os.read(os.Path(path, os.pwd)).trim
+    case _ => uri
+  }
+
   // Known CLI commands. The shared arg parser only recognises a command when it is the
   // first non-option token, so we hoist it to the front - this lets options precede the
   // command (e.g. `--engine=temporal:// link <rid> <pipeline>` as in the requirements).
-  private val KNOWN_CMDS = Set("server", "schema", "assembly", "link", "assembly-track", "runtime-get", "setup0", "start-schema", "stop", "cancel", "signal", "copy")
+  private val KNOWN_CMDS = Set("server", "schema", "assembly", "link", "assembly-track", "runtime-get", "setup0", "start-schema", "stop", "cancel", "signal", "copy", "syslog")
 
   // Commands that take an Assembly DSL pipeline (which contains `->` tokens and spaces).
   private val DSL_CMDS = Set("schema", "assembly", "link", "assembly-track")
@@ -155,6 +164,9 @@ object App extends skel.Server {
 
         ArgString('_', "elastic.uri", s"OpenSearch URI [es://,ess://,http://,https://] (def: ${d.elasticUri}; index defaults to detector-alert-search)"),
 
+        ArgString('_', "syslog.uri", s"Workflow Syslog URI [none://,stderr://,http(s)://] (def: ${d.syslogUri})"),
+        ArgString('_', "syslog.auth", s"Workflow Syslog auth [file://path, token] (def: ${d.syslogAuth})"),
+
         ArgCmd("server", s"Start Workflow REST server"),
         ArgCmd("schema", s"Create a WorkflowSchema from an Assembly DSL pipeline (param: pipeline)"),
         ArgCmd("assembly", s"Create a WorkflowConfig (+ WorkflowSchema) from an Assembly DSL pipeline (param: pipeline)"),
@@ -167,6 +179,7 @@ object App extends skel.Server {
         ArgCmd("cancel", s"Cancel (request-cancel) a WorkflowConfig's running Engine workflow -> status=CANCELED (param: <configId>, --reason <reason>); requires --engine"),
         ArgCmd("signal", s"Signal a WorkflowConfig's running Engine workflow (params: <configId> [signalName=CONTINUE] [payloadJson]); requires --engine"),
         ArgCmd("copy", s"Copy from --datastore <src> to --datastore2 <dst> (params: <type> [id]; type: all | WorkflowSchema | WorkflowConfig | DetectorSchema | DetectorConfig)"),
+        ArgCmd("syslog", s"Send a Workflow Syslog record (params: <op> <configId> [key=value ...]; op: CREATE|UPDATE|DELETE)"),
 
         ArgParam("<params>", "DSL pipeline, e.g. 'Detector.a -> Detector.b -> Detector.c'"),
         ArgLogging(),
@@ -202,6 +215,9 @@ object App extends skel.Server {
 
       elasticUri = c.getString("elastic.uri").getOrElse(d.elasticUri),
 
+      syslogUri = c.getString("syslog.uri").getOrElse(d.syslogUri),
+      syslogAuth = c.getString("syslog.auth").getOrElse(d.syslogAuth),
+
       cmd = c.getCmd().getOrElse(d.cmd),
       params = c.getParams(),
     )
@@ -232,6 +248,8 @@ object App extends skel.Server {
     def newEngine(): Engine = Engine(engineUri(), config.engineUrl)
 
     val engine = newEngine()
+    val syslog = SyslogClient(config.syslogUri,
+      if (config.syslogUri.startsWith("http")) syslogAuth(config.syslogAuth) else "")
 
     // Render an EngineWorkflow tree for CLI output.
     def renderWorkflow(w: EngineWorkflow, indent: String = ""): String = {
@@ -268,13 +286,14 @@ object App extends skel.Server {
         val elastic = ElasticClients.connect(elasticUri)
         val elasticIndex = ElasticClients.resolveIndex(elasticUri)
         Console.err.println(s"Elastic: ${elasticUri.url} index=${elasticIndex}")
+        Console.err.println(s"Syslog: ${config.syslogUri}")
 
         // --engine URI (default temporal://); --engine.url is the optional HTTPS panel base.
         // skel Server.parseUriPath only uses 3 path segments (api/v1/wf) for the prefix and drops
         // the 4th ("ext"), so re-add it via Routeable.withSuffix -> /api/v1/wf/ext/{schema,config,graf,engine,event}
         run(config.host, config.port, config.uri, c,
           Seq(
-            (WorkflowRegistry(store, engine, elastic, elasticIndex), "WorkflowRegistry", (actor, ac) => new WorkflowRoutes(actor, engine)(ac, config).withSuffix("ext"))
+            (WorkflowRegistry(store, engine, elastic, elasticIndex, syslog), "WorkflowRegistry", (actor, ac) => new WorkflowRoutes(actor, engine)(ac, config).withSuffix("ext"))
           )
         )
         s"Server: http://${config.host}:${config.port}${config.uri}"
@@ -398,7 +417,7 @@ object App extends skel.Server {
               val f = for {
                 wconf  <- store.createWConfFromWSchema(idStr.toInt)
                 tq      = config.tq.getOrElse(WorkflowAssembly.DEFAULT_TASK_QUEUE)
-                saved  <- WorkflowRegistry.startWithResolvedInput(store, engine, wconf, None, tq, config.ns, widOverride)
+                saved  <- WorkflowRegistry.startWithResolvedInput(store, engine, wconf, None, tq, config.ns, widOverride, syslog)
               } yield saved
               Try(Await.result(f, config.timeout.millis)) match {
                 case Success(wconf) if wconf.status == WorkflowStatus.FAILED =>
@@ -419,8 +438,8 @@ object App extends skel.Server {
             //val engine = newEngine()
             try {
               val f = store.getWConf(idStr.toInt).flatMap { wconf =>
-                if (config.cmd == "stop") WorkflowAssembly.stop(wconf, engine, store, config.reason, config.ns)
-                else                      WorkflowAssembly.cancel(wconf, engine, store, config.reason, config.ns)
+                if (config.cmd == "stop") WorkflowAssembly.stop(wconf, engine, store, config.reason, config.ns, syslog)
+                else                      WorkflowAssembly.cancel(wconf, engine, store, config.reason, config.ns, syslog)
               }
               Try(Await.result(f, config.timeout.millis)) match {
                 case Success(wconf) => s"${config.cmd}: WorkflowConfig id=${wconf.id}, name='${wconf.name}', xid=${wconf.xid.getOrElse("")} -> status=${wconf.status}"
@@ -474,6 +493,19 @@ object App extends skel.Server {
             case _ =>
               s"copy: missing <type> [id]"
           }
+        }
+
+      case "syslog" =>
+        config.params.toList match {
+          case op :: id :: extra if op.trim.nonEmpty =>            
+            val kv = SyslogClient.parseObj(extra)
+            val f = store.getWConf(id.toInt).flatMap(wconf => syslog.emit(store, wconf, op.trim.toUpperCase, kv))
+            Try(Await.result(f, config.timeout.millis)) match {
+              case Success(slog) => s"Syslog: ${slog}"
+              case Failure(e) => throw e
+            }
+          case _ =>
+            s"Usage: syslog <op> <configId> [key=value ...]  (op: ${SyslogOp.CREATE}|${SyslogOp.UPDATE}|${SyslogOp.DELETE})"
         }
 
       case x =>

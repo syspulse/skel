@@ -21,6 +21,7 @@ import io.syspulse.skel.wf.ext.server._
 import io.syspulse.skel.wf.ext.dsl.AssemblyDSL
 import io.syspulse.skel.wf.ext.engine.{Engine, TrackMapper, EngineWorkflow, EngineMapper}
 import io.syspulse.skel.wf.ext.event.{Alert, Alerts, EventActionRes, EventCreateReq, EventQuery, EventStore, EventStoreMem}
+import io.syspulse.skel.wf.ext.syslog.SyslogClient
 import com.sksamuel.elastic4s.ElasticClient
 
 object WorkflowRegistry {
@@ -156,18 +157,27 @@ object WorkflowRegistry {
   final case class DeleteEventsByEid(eid: String, oid: Option[Long], replyTo: ActorRef[Try[EventActionRes]]) extends Command
 
   def apply(store: WorkflowStore, engine: Engine): Behavior[Command] =
-    apply(store, engine, new EventStoreMem)
+    apply(store, engine, new EventStoreMem, SyslogClient.none)
 
   def apply(store: WorkflowStore, engine: Engine, events: EventStore): Behavior[Command] =
+    apply(store, engine, events, SyslogClient.none)
+
+  def apply(store: WorkflowStore, engine: Engine, syslog: SyslogClient): Behavior[Command] =
+    apply(store, engine, new EventStoreMem, syslog)
+
+  def apply(store: WorkflowStore, engine: Engine, events: EventStore, syslog: SyslogClient): Behavior[Command] =
     Behaviors.setup { context =>
       implicit val ec: ExecutionContext = context.executionContext
-      registry(store, engine, events, context)
+      registry(store, engine, events, syslog, context)
     }
 
   def apply(store: WorkflowStore, engine: Engine, elastic: ElasticClient, elasticIndex: String): Behavior[Command] =
+    apply(store, engine, elastic, elasticIndex, SyslogClient.none)
+
+  def apply(store: WorkflowStore, engine: Engine, elastic: ElasticClient, elasticIndex: String, syslog: SyslogClient): Behavior[Command] =
     Behaviors.setup { context =>
       implicit val ec: ExecutionContext = context.executionContext
-      registry(store, engine, new io.syspulse.skel.wf.ext.event.EventStoreElastic(elastic, elasticIndex), context)
+      registry(store, engine, new io.syspulse.skel.wf.ext.event.EventStoreElastic(elastic, elasticIndex), syslog, context)
     }
 
   /** Fill Alert.wna/wti from WorkflowConfig when the request omitted either field.
@@ -329,10 +339,11 @@ object WorkflowRegistry {
 
   /** Start after resolveStartInput; Engine or input_data failure -> persisted FAILED + meta.err. */
   def startWithResolvedInput(store: WorkflowStore, engine: Engine, wconf: WorkflowConfig,
-                             input: Option[String], taskQueue: String, ns: Option[String], wid: Option[String])
+                             input: Option[String], taskQueue: String, ns: Option[String], wid: Option[String],
+                             syslog: SyslogClient = SyslogClient.none)
                             (implicit ec: ExecutionContext): Future[WorkflowConfig] =
     resolveStartInput(store, wconf, input)
-      .flatMap { case (wc, payload) => WorkflowAssembly.start(wc, wc.name, engine, store, taskQueue, payload, ns, wid) }
+      .flatMap { case (wc, payload) => WorkflowAssembly.start(wc, wc.name, engine, store, taskQueue, payload, ns, wid, syslog) }
       .recoverWith { case e => markStartFailed(store, wconf.id, e) }
 
   /** Persist after resolveStartInput without Engine.start. Records tq/ns/wid on meta; status stays UNKNOWN. */
@@ -355,14 +366,15 @@ object WorkflowRegistry {
   private def materializeFromSchema(store: WorkflowStore, engine: Engine, id: Int, taskQueue: Option[String],
                                     input: Option[String], config: Option[JsObject], wid: Option[String],
                                     ns: Option[String], oid: Option[String], pid: Option[String],
-                                    author: Option[String], title: Option[String], startEngine: Boolean)
+                                    author: Option[String], title: Option[String], startEngine: Boolean,
+                                    syslog: SyslogClient = SyslogClient.none)
                                    (implicit ec: ExecutionContext): Future[WorkflowConfigs] =
     store.createWConfFromWSchema(id, oid = oid.filter(_.nonEmpty), pid = pid.filter(_.nonEmpty), wid = wid, author = author.filter(_.nonEmpty), title = title.filter(_.nonEmpty)).flatMap { wconf0 =>
       val wconf = config.map(c => wconf0.copy(config = Some(c))).getOrElse(wconf0)
       val tq    = taskQueue.filter(_.nonEmpty)
                     .orElse(wconf.meta.flatMap(_.get("tq")).map(_.toString).filter(_.nonEmpty))
                     .getOrElse(WorkflowAssembly.DEFAULT_TASK_QUEUE)
-      val run   = if (startEngine) startWithResolvedInput(store, engine, wconf, input, tq, ns, wid)
+      val run   = if (startEngine) startWithResolvedInput(store, engine, wconf, input, tq, ns, wid, syslog)
                   else spawnWithResolvedInput(store, wconf, input, tq, ns, wid)
       run.flatMap { saved =>
         if (startEngine && saved.xid.exists(_.trim.nonEmpty)) {
@@ -697,7 +709,7 @@ object WorkflowRegistry {
   }
 
   // ---------------------------------------------------------------- behavior
-  private def registry(store: WorkflowStore, engine: Engine, events: EventStore, context: ActorContext[Command])(implicit ec: ExecutionContext): Behavior[Command] =
+  private def registry(store: WorkflowStore, engine: Engine, events: EventStore, syslog: SyslogClient, context: ActorContext[Command])(implicit ec: ExecutionContext): Behavior[Command] =
     Behaviors.receiveMessage {
 
       // -------------------------------------------------- WorkflowSchema
@@ -814,13 +826,13 @@ object WorkflowRegistry {
 
       case StartWorkflowSchema(id, taskQueue, input, config, wid, ns, oid, pid, author, title, replyTo) =>
         log.info(s"StartWorkflowSchema: sid=${id}, tq=${taskQueue}, wid=${wid}, ns=${ns}, oid=${oid}, pid=${pid}, author=${author}, title=${title}, config=${config.isDefined} => ${engine}")
-        materializeFromSchema(store, engine, id, taskQueue, input, config, wid, ns, oid, pid, author, title, startEngine = true)
+        materializeFromSchema(store, engine, id, taskQueue, input, config, wid, ns, oid, pid, author, title, startEngine = true, syslog)
           .andThen(logFail).onComplete(replyTo ! _)
         Behaviors.same
 
       case SpawnWorkflowSchema(id, taskQueue, input, config, wid, ns, oid, pid, author, title, replyTo) =>
         log.info(s"SpawnWorkflowSchema: sid=${id}, tq=${taskQueue}, wid=${wid}, ns=${ns}, oid=${oid}, pid=${pid}, author=${author}, title=${title}, config=${config.isDefined}")
-        materializeFromSchema(store, engine, id, taskQueue, input, config, wid, ns, oid, pid, author, title, startEngine = false)
+        materializeFromSchema(store, engine, id, taskQueue, input, config, wid, ns, oid, pid, author, title, startEngine = false, syslog)
           .andThen(logFail).onComplete(replyTo ! _)
         Behaviors.same
 
@@ -838,7 +850,7 @@ object WorkflowRegistry {
                         .getOrElse(WorkflowAssembly.DEFAULT_TASK_QUEUE)
             val nsEff  = ns.filter(_.nonEmpty).orElse(wconf.meta.flatMap(_.get("ns")).map(_.toString).filter(_.nonEmpty))
             val widEff = wid.filter(_.nonEmpty).orElse(wconf.meta.flatMap(_.get("wid")).map(_.toString).filter(_.nonEmpty))
-            startWithResolvedInput(store, engine, wconf, input, tq, nsEff, widEff).flatMap { saved =>
+            startWithResolvedInput(store, engine, wconf, input, tq, nsEff, widEff, syslog).flatMap { saved =>
               if (saved.xid.exists(_.trim.nonEmpty)) {
                 (for {
                   resolved <- resolveWconfs(store, engine, saved.xid.toSeq, Some(RESOLVE_RID))
@@ -857,12 +869,12 @@ object WorkflowRegistry {
 
       case StopWorkflowConfig(id, reason, replyTo) =>
         log.info(s"StopWorkflowConfig: id=${id} reason='${reason.getOrElse("")}'")
-        store.getWConf(id).flatMap(wconf => WorkflowAssembly.stop(wconf, engine, store, reason)).andThen(logFail).onComplete(replyTo ! _)
+        store.getWConf(id).flatMap(wconf => WorkflowAssembly.stop(wconf, engine, store, reason, syslog = syslog)).andThen(logFail).onComplete(replyTo ! _)
         Behaviors.same
 
       case CancelWorkflowConfig(id, reason, replyTo) =>
         log.info(s"CancelWorkflowConfig: id=${id} reason='${reason.getOrElse("")}'")
-        store.getWConf(id).flatMap(wconf => WorkflowAssembly.cancel(wconf, engine, store, reason)).andThen(logFail).onComplete(replyTo ! _)
+        store.getWConf(id).flatMap(wconf => WorkflowAssembly.cancel(wconf, engine, store, reason, syslog = syslog)).andThen(logFail).onComplete(replyTo ! _)
         Behaviors.same
 
       case SignalWorkflowConfig(id, name, payload, replyTo) =>

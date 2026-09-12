@@ -4,7 +4,8 @@ import scala.concurrent.{Future, ExecutionContext}
 
 import io.hacken.ext.wf.{WorkflowConfig, WorkflowStatus}
 import io.syspulse.skel.wf.ext.dsl.AssemblyDSL
-import io.syspulse.skel.wf.ext.engine.{Engine, EngineWorkflow, EngineStart, TrackMapper}
+import io.syspulse.skel.wf.ext.engine.{Engine, EngineWorkflow, TrackMapper}
+import io.syspulse.skel.wf.ext.syslog.{SyslogClient, SyslogOp}
 
 // ============================================================================
 // WorkflowAssembly
@@ -66,7 +67,8 @@ object WorkflowAssembly {
    * The returned wconf carries the new binding; callers typically Resolve it to pull live statuses.
    */
   def start(wconf: WorkflowConfig, workflowType: String, engine: Engine, store: WorkflowStore, taskQueue: String,
-            input: Option[String], ns: Option[String] = None, wid: Option[String] = None)(implicit ec: ExecutionContext): Future[WorkflowConfig] = {
+            input: Option[String], ns: Option[String] = None, wid: Option[String] = None,
+            syslog: SyslogClient = SyslogClient.none)(implicit ec: ExecutionContext): Future[WorkflowConfig] = {
     val workflowId = wid.map(_.trim).filter(_.nonEmpty)
       .orElse(Option(wconf.title).map(_.trim).filter(_.nonEmpty))
       .getOrElse(wconf.name)
@@ -85,6 +87,7 @@ object WorkflowAssembly {
                    ("tq" -> taskQueue) ++
                    url.map("url" -> _).toMap
       saved   <- store.addWConf(wconf.copy(xid = Some(started.runtimeId), meta = Some(meta), updatedAt = System.currentTimeMillis()))
+      _       <- syslog.emit(store, saved, SyslogOp.CREATE)
     } yield saved
   }
 
@@ -100,23 +103,27 @@ object WorkflowAssembly {
    * STOP (Temporal terminate) the wconf's running workflow (by workflowId + xid runId), then set
    * WorkflowConfig.status = TERMINATED and persist. `reason` is forwarded to the Engine.
    */
-  def stop(wconf: WorkflowConfig, engine: Engine, store: WorkflowStore, reason: Option[String], ns: Option[String] = None)
-          (implicit ec: ExecutionContext): Future[WorkflowConfig] =
+  def stop(wconf: WorkflowConfig, engine: Engine, store: WorkflowStore, reason: Option[String], ns: Option[String] = None,
+           syslog: SyslogClient = SyslogClient.none)(implicit ec: ExecutionContext): Future[WorkflowConfig] =
     for {
-      _ <- engine.terminate(ns.orElse(nsOf(wconf)), workflowIdOf(wconf), wconf.xid, reason)
-      _ <- store.updateWConfStatus(wconf.id, WorkflowStatus.TERMINATED)
-    } yield wconf.copy(status = WorkflowStatus.TERMINATED, updatedAt = System.currentTimeMillis())
+      _       <- engine.terminate(ns.orElse(nsOf(wconf)), workflowIdOf(wconf), wconf.xid, reason)
+      _       <- store.updateWConfStatus(wconf.id, WorkflowStatus.TERMINATED)
+      updated  = wconf.copy(status = WorkflowStatus.TERMINATED, updatedAt = System.currentTimeMillis())
+      _       <- syslog.emit(store, updated, SyslogOp.DELETE)
+    } yield updated
 
   /**
    * CANCEL (Temporal request-cancel) the wconf's running workflow (by workflowId + xid runId), then
    * set WorkflowConfig.status = CANCELED and persist. `reason` is forwarded to the Engine.
    */
-  def cancel(wconf: WorkflowConfig, engine: Engine, store: WorkflowStore, reason: Option[String], ns: Option[String] = None)
-            (implicit ec: ExecutionContext): Future[WorkflowConfig] =
+  def cancel(wconf: WorkflowConfig, engine: Engine, store: WorkflowStore, reason: Option[String], ns: Option[String] = None,
+             syslog: SyslogClient = SyslogClient.none)(implicit ec: ExecutionContext): Future[WorkflowConfig] =
     for {
-      _ <- engine.cancel(ns.orElse(nsOf(wconf)), workflowIdOf(wconf), wconf.xid, reason)
-      _ <- store.updateWConfStatus(wconf.id, WorkflowStatus.CANCELED)
-    } yield wconf.copy(status = WorkflowStatus.CANCELED, updatedAt = System.currentTimeMillis())
+      _       <- engine.cancel(ns.orElse(nsOf(wconf)), workflowIdOf(wconf), wconf.xid, reason)
+      _       <- store.updateWConfStatus(wconf.id, WorkflowStatus.CANCELED)
+      updated  = wconf.copy(status = WorkflowStatus.CANCELED, updatedAt = System.currentTimeMillis())
+      _       <- syslog.emit(store, updated, SyslogOp.UPDATE)
+    } yield updated
 
   /**
    * SIGNAL (Temporal signal) the wconf's running workflow (by workflowId + xid runId) with `signalName`
