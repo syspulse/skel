@@ -14,8 +14,9 @@ set -e
 CWD=$(dirname "$(readlink -f "$0")")
 
 WF_EXT_URL=${WF_EXT_URL:-http://localhost:8080/api/v1/wf/ext}
-TOKEN=${WF_EXT_TOKEN:-}
-AUTH=(); [ -n "$TOKEN" ] && AUTH=(-H "Authorization: Bearer $TOKEN")
+ACCESS_TOKEN=${ACCESS_TOKEN-`cat "$CWD/ACCESS_TOKEN" 2>/dev/null || cat "$CWD/../ACCESS_TOKEN" 2>/dev/null || true`}
+AUTH=(); [ -n "$ACCESS_TOKEN" ] && AUTH=(-H "Authorization: Bearer $ACCESS_TOKEN")
+OID=${OID:-}
 
 KIND=${1:-demo}
 case "$KIND" in
@@ -53,6 +54,8 @@ echo "  schema id = $SID  (WorkflowType=$NAME)"
 # start it on DEMO_WORKFLOW_QUEUE; wid becomes the WorkflowId (and the config title)
 WID="${NAME}-$(date +%s)"
 echo "starting schema $SID on DEMO_WORKFLOW_QUEUE (wid=$WID) ..."
+START_URL="$WF_EXT_URL/schema/$SID/start?tq=DEMO_WORKFLOW_QUEUE&wid=$WID"
+[ -n "$OID" ] && START_URL="${START_URL}&oid=${OID}"
 curl -sf "${AUTH[@]}" -H 'Content-Type: application/json' \
-  -X POST "$WF_EXT_URL/schema/$SID/start?tq=DEMO_WORKFLOW_QUEUE&wid=$WID" \
+  -X POST "$START_URL" \
   -d '{"hello":"world","n":42}' | python3 -m json.tool

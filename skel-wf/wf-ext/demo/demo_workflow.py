@@ -6,8 +6,12 @@ Demo workflow, available in TWO registration modes (the worker picks one):
              Extra names from WORKFLOW_NAME (CSV) are also registered.
 
 Both modes: wf-ext passes top-level Temporal Memo fields "cid" (WorkflowConfig.id) and "sid"
-(WorkflowSchema.id). The workflow reads its topology from the WorkflowConfig (?entity=detector) and
-adapts:
+(WorkflowSchema.id). DemoStart reads WorkflowConfig by cid with the user token
+(`env://ACCESS_TOKEN`, `file://ACCESS_TOKEN`, or `--auth.user=`) and user-role `?oid=`, plus
+`?entity=all`. Later activities reuse that snapshot. Each activity maps its graph-node DID and
+POSTs Events to `/event` with the admin token (`env://ACCESS_TOKEN_DEV_ADMIN`,
+`file://ACCESS_TOKEN_DEV_ADMIN`, or `--auth.admin=`) unless the worker was started with
+`--events OFF`.
 
   DemoStart -> DemoWork -> [ DemoHuman (only if a "DemoHuman" detector is wired in) ] -> DemoReport
 
@@ -77,9 +81,9 @@ class DemoBase:
                 n = 0
         work_opts = dict(start_to_close_timeout=timedelta(seconds=n + 30))
 
-        # DemoStart returns the topology (configured detectors) so the workflow can adapt
+        # DemoStart returns topology + Event fields from WorkflowConfig (oid/pid/wid/rid/tags + detectors)
         started = await workflow.execute_activity(demo_start, cid, **opts)
-        work = await workflow.execute_activity(demo_work, cid, **work_opts)
+        work = await workflow.execute_activity(demo_work, args=[cid, started], **work_opts)
 
         # is a "DemoHuman" detector wired into this workflow? (optional human-gated step)
         detectors = started.get("detectors", []) if isinstance(started, dict) else []
@@ -94,7 +98,7 @@ class DemoBase:
             # start DemoHuman as a long-running activity so it is VISIBLE (mapped to the DetectorConfig)
             # while it waits and re-reads the config; release it (cancel) once the CONTINUE signal arrives.
             human_handle = workflow.start_activity(
-                demo_human, args=[cid, human.get("id")],
+                demo_human, args=[cid, human.get("id"), started],
                 start_to_close_timeout=timedelta(hours=1),
                 heartbeat_timeout=timedelta(seconds=10),
             )
@@ -106,7 +110,7 @@ class DemoBase:
                 workflow.logger.info("DemoHuman released (cancel surfaced as %s)", type(e).__name__)
                 human_result = {"activity": "DemoHuman", "released": True}
 
-        report = await workflow.execute_activity(demo_report, args=[cid, work], **opts)
+        report = await workflow.execute_activity(demo_report, args=[cid, work, started], **opts)
         return {"cid": cid, "sid": sid, "type": wf_type, "input": wf_input, "detectors": detectors,
                 "started": started, "work": work, "human": human_result, "report": report}
 

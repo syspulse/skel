@@ -16,9 +16,11 @@ Temporal Memo fields** (user metadata, JSON-encoded): `cid` (`WorkflowConfig.id`
 - is readable by the worker's workflow code.
 
 The workflow reads them with `workflow.memo_value("cid", 0, type_hint=int)` /
-`workflow.memo_value("sid", 0, type_hint=int)` and forwards `cid` to every activity. Activities then
-call `GET {WF_EXT_URL}/config/{cid}` to load the `WorkflowConfig` (including `meta.input`, the
-start-input JSON wf-ext stored).
+`workflow.memo_value("sid", 0, type_hint=int)` and forwards `cid` to every activity. `DemoStart`
+loads `GET {WF_EXT_URL}/config/{cid}?entity=all&oid=` with `ACCESS_TOKEN` (user-role oid auth) and
+returns the Event field snapshot (`oid`, `pid`, `wid`, `rid`, `tags`, detectors/nodes). Later
+activities reuse that snapshot. Each activity maps its graph-node DID and `POST`s `/event` unless
+the worker was started with `--events OFF`.
 
 > On the wire the fields live under the Memo proto's `fields` map (`Memo{fields:{cid, sid}}`); every
 > SDK exposes them as top-level `memo_value("cid")` / `memo_value("sid")`.
@@ -93,6 +95,9 @@ Send the signal (generic — any WorkflowConfig, any signal name, optional JSON 
    ./run-worker.sh static             # Demo + Demo-Human only
    ./run-worker.sh --check            # print registered WorkflowTypes and exit
    ./run-worker.sh dynamic my-ns      # connect to a specific Temporal namespace (2nd arg)
+   ./run-worker.sh --events 1         # POST one Event per activity (default)
+   ./run-worker.sh --events OFF       # do not POST /event
+   ./run-worker.sh --auth.user=env://ACCESS_TOKEN --auth.admin=file://ACCESS_TOKEN_DEV_ADMIN
    ```
 
 4. **Create + start** a run:
@@ -138,8 +143,11 @@ Activities (`activities.py`) and `create-and-start.sh`:
 
 | env | default | meaning |
 |-----|---------|---------|
-| `WF_EXT_URL` | `http://localhost:8080/api/v1/wf/ext` | WorkflowConfig API base |
-| `WF_EXT_TOKEN` | — | bearer token for the wf-ext API |
+| `WF_EXT_URL` | `http://localhost:8080/api/v1/wf/ext` | WorkflowConfig / Event API base |
+| `ACCESS_TOKEN` | `file://ACCESS_TOKEN` (demo/ or wf-ext/) | User JWT for GET `/config/{cid}?oid=`. Sequence: `env://ACCESS_TOKEN` → `file://ACCESS_TOKEN` → `--auth.user=` |
+| `ACCESS_TOKEN_DEV_ADMIN` | `file://ACCESS_TOKEN_DEV_ADMIN` | Admin JWT for POST `/event`. Sequence: `env://ACCESS_TOKEN_DEV_ADMIN` → `file://ACCESS_TOKEN_DEV_ADMIN` → `--auth.admin=` |
+| `OID` | JWT `oid` claim | oid query override when the JWT has no oid (admin) |
+| `WF_EVENTS` | `1` | same as `--events` (`OFF` or `N`); CLI `--events` wins |
 
 ## Restricting which schemas a worker runs (dynamic vs. static)
 
