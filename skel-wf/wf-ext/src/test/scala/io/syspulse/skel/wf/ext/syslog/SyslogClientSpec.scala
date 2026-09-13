@@ -112,6 +112,23 @@ class SyslogClientSpec extends AnyWordSpec with Matchers with BeforeAndAfterAll 
     "use a bare value as the token" in {
       App.syslogAuth("plain-token-value") shouldBe "plain-token-value"
     }
+    "treat empty / blank as unspecified" in {
+      App.syslogAuth("") shouldBe ""
+      App.syslogAuth("   ") shouldBe ""
+    }
+  }
+
+  "SyslogClient.resolveAuth" should {
+    "prefer configured syslog.auth over the request JWT" in {
+      SyslogClient.resolveAuth("cfg-tok", Some("req-jwt")) shouldBe "cfg-tok"
+    }
+    "use the request JWT when syslog.auth is empty" in {
+      SyslogClient.resolveAuth("", Some("req-jwt")) shouldBe "req-jwt"
+      SyslogClient.resolveAuth("  ", Some("req-jwt")) shouldBe "req-jwt"
+    }
+    "be empty when neither is set" in {
+      SyslogClient.resolveAuth("", None) shouldBe ""
+    }
   }
 
   "SyslogClient.parseObj" should {
@@ -145,11 +162,14 @@ class SyslogClientSpec extends AnyWordSpec with Matchers with BeforeAndAfterAll 
       try {
         val port = server.getAddress.getPort
         val http = new SyslogHttp(s"http://127.0.0.1:${port}/api/v1/syslog", "adm-tok", 3000L)
-        Await.result(http.send(rec()), timeout)
+        Await.result(http.send(rec(), Some("req-jwt")), timeout)
         auth.get shouldBe "Bearer adm-tok"
         val js = body.get.parseJson.asJsObject
         js.fields("op") shouldBe JsString("CREATE")
         js.fields("eid") shouldBe JsNumber(7)
+
+        Await.result(new SyslogHttp(s"http://127.0.0.1:${port}/api/v1/syslog", "", 3000L).send(rec(), Some("req-jwt")), timeout)
+        auth.get shouldBe "Bearer req-jwt"
       } finally server.stop(0)
     }
 

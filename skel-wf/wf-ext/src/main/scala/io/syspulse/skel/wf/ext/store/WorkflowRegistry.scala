@@ -84,7 +84,7 @@ object WorkflowRegistry {
   // xid = RunId (+ meta.wid), persists, then Resolves live statuses (STARTING while not yet visible).
   // Engine start failure after the config is persisted is NOT a 500: the config is returned as FAILED
   // with meta.err. 500 only if the WorkflowConfig could not be created.
-  final case class StartWorkflowSchema(id: Int, taskQueue: Option[String], input: Option[String], config: Option[JsObject], wid: Option[String], ns: Option[String], oid: Option[String], pid: Option[String], author: Option[String], title: Option[String], replyTo: ActorRef[Try[WorkflowConfigs]]) extends Command
+  final case class StartWorkflowSchema(id: Int, taskQueue: Option[String], input: Option[String], config: Option[JsObject], wid: Option[String], ns: Option[String], oid: Option[String], pid: Option[String], author: Option[String], title: Option[String], jwt: Option[String], replyTo: ActorRef[Try[WorkflowConfigs]]) extends Command
   // Same as StartWorkflowSchema (same params, same input/config/input_data handling) but does NOT start
   // the Engine: persists the WorkflowConfig as UNKNOWN with no xid.
   final case class SpawnWorkflowSchema(id: Int, taskQueue: Option[String], input: Option[String], config: Option[JsObject], wid: Option[String], ns: Option[String], oid: Option[String], pid: Option[String], author: Option[String], title: Option[String], replyTo: ActorRef[Try[WorkflowConfigs]]) extends Command
@@ -119,11 +119,11 @@ object WorkflowRegistry {
   final case class DeleteWorkflowConfig(id: Int, oid: Option[String], pid: Option[String], replyTo: ActorRef[WorkflowActionRes]) extends Command
   // Start an EXISTING WorkflowConfig on the Engine. Only UNKNOWN/FAILED without an xid can start
   // (never launched, or a previous Engine start failed); already started/finished -> rejected.
-  final case class StartWorkflowConfig(id: Int, taskQueue: Option[String], input: Option[String], ns: Option[String], wid: Option[String], replyTo: ActorRef[Try[WorkflowConfig]]) extends Command
+  final case class StartWorkflowConfig(id: Int, taskQueue: Option[String], input: Option[String], ns: Option[String], wid: Option[String], jwt: Option[String], replyTo: ActorRef[Try[WorkflowConfig]]) extends Command
   // Stop (Temporal terminate) a WorkflowConfig's running Engine workflow -> status TERMINATED (+ persist).
-  final case class StopWorkflowConfig(id: Int, reason: Option[String], replyTo: ActorRef[Try[WorkflowConfig]]) extends Command
+  final case class StopWorkflowConfig(id: Int, reason: Option[String], jwt: Option[String], replyTo: ActorRef[Try[WorkflowConfig]]) extends Command
   // Cancel (Temporal request-cancel) a WorkflowConfig's running Engine workflow -> status CANCELED (+ persist).
-  final case class CancelWorkflowConfig(id: Int, reason: Option[String], replyTo: ActorRef[Try[WorkflowConfig]]) extends Command
+  final case class CancelWorkflowConfig(id: Int, reason: Option[String], jwt: Option[String], replyTo: ActorRef[Try[WorkflowConfig]]) extends Command
   // Signal (Temporal signal) a WorkflowConfig's running Engine workflow with `name` + optional JSON payload (no status change).
   final case class SignalWorkflowConfig(id: Int, name: String, payload: Option[String], replyTo: ActorRef[Try[WorkflowConfig]]) extends Command
 
@@ -340,10 +340,10 @@ object WorkflowRegistry {
   /** Start after resolveStartInput; Engine or input_data failure -> persisted FAILED + meta.err. */
   def startWithResolvedInput(store: WorkflowStore, engine: Engine, wconf: WorkflowConfig,
                              input: Option[String], taskQueue: String, ns: Option[String], wid: Option[String],
-                             syslog: SyslogClient = SyslogClient.none)
+                             syslog: SyslogClient = SyslogClient.none, jwt: Option[String] = None)
                             (implicit ec: ExecutionContext): Future[WorkflowConfig] =
     resolveStartInput(store, wconf, input)
-      .flatMap { case (wc, payload) => WorkflowAssembly.start(wc, wc.name, engine, store, taskQueue, payload, ns, wid, syslog) }
+      .flatMap { case (wc, payload) => WorkflowAssembly.start(wc, wc.name, engine, store, taskQueue, payload, ns, wid, syslog, jwt) }
       .recoverWith { case e => markStartFailed(store, wconf.id, e) }
 
   /** Persist after resolveStartInput without Engine.start. Records tq/ns/wid on meta; status stays UNKNOWN. */
@@ -367,14 +367,14 @@ object WorkflowRegistry {
                                     input: Option[String], config: Option[JsObject], wid: Option[String],
                                     ns: Option[String], oid: Option[String], pid: Option[String],
                                     author: Option[String], title: Option[String], startEngine: Boolean,
-                                    syslog: SyslogClient = SyslogClient.none)
+                                    syslog: SyslogClient = SyslogClient.none, jwt: Option[String] = None)
                                    (implicit ec: ExecutionContext): Future[WorkflowConfigs] =
     store.createWConfFromWSchema(id, oid = oid.filter(_.nonEmpty), pid = pid.filter(_.nonEmpty), wid = wid, author = author.filter(_.nonEmpty), title = title.filter(_.nonEmpty)).flatMap { wconf0 =>
       val wconf = config.map(c => wconf0.copy(config = Some(c))).getOrElse(wconf0)
       val tq    = taskQueue.filter(_.nonEmpty)
                     .orElse(wconf.meta.flatMap(_.get("tq")).map(_.toString).filter(_.nonEmpty))
                     .getOrElse(WorkflowAssembly.DEFAULT_TASK_QUEUE)
-      val run   = if (startEngine) startWithResolvedInput(store, engine, wconf, input, tq, ns, wid, syslog)
+      val run   = if (startEngine) startWithResolvedInput(store, engine, wconf, input, tq, ns, wid, syslog, jwt)
                   else spawnWithResolvedInput(store, wconf, input, tq, ns, wid)
       run.flatMap { saved =>
         if (startEngine && saved.xid.exists(_.trim.nonEmpty)) {
@@ -824,9 +824,9 @@ object WorkflowRegistry {
           })
         Behaviors.same
 
-      case StartWorkflowSchema(id, taskQueue, input, config, wid, ns, oid, pid, author, title, replyTo) =>
+      case StartWorkflowSchema(id, taskQueue, input, config, wid, ns, oid, pid, author, title, jwt, replyTo) =>
         log.info(s"StartWorkflowSchema: sid=${id}, tq=${taskQueue}, wid=${wid}, ns=${ns}, oid=${oid}, pid=${pid}, author=${author}, title=${title}, config=${config.isDefined} => ${engine}")
-        materializeFromSchema(store, engine, id, taskQueue, input, config, wid, ns, oid, pid, author, title, startEngine = true, syslog)
+        materializeFromSchema(store, engine, id, taskQueue, input, config, wid, ns, oid, pid, author, title, startEngine = true, syslog, jwt)
           .andThen(logFail).onComplete(replyTo ! _)
         Behaviors.same
 
@@ -836,7 +836,7 @@ object WorkflowRegistry {
           .andThen(logFail).onComplete(replyTo ! _)
         Behaviors.same
 
-      case StartWorkflowConfig(id, taskQueue, input, ns, wid, replyTo) =>
+      case StartWorkflowConfig(id, taskQueue, input, ns, wid, jwt, replyTo) =>
         log.info(s"StartWorkflowConfig: id=${id} tq=${taskQueue} ns=${ns} wid=${wid}")
         // Only UNKNOWN/FAILED configs without xid may start; already-started/finished configs are rejected.
         val f = store.getWConf(id).flatMap { wconf =>
@@ -850,7 +850,7 @@ object WorkflowRegistry {
                         .getOrElse(WorkflowAssembly.DEFAULT_TASK_QUEUE)
             val nsEff  = ns.filter(_.nonEmpty).orElse(wconf.meta.flatMap(_.get("ns")).map(_.toString).filter(_.nonEmpty))
             val widEff = wid.filter(_.nonEmpty).orElse(wconf.meta.flatMap(_.get("wid")).map(_.toString).filter(_.nonEmpty))
-            startWithResolvedInput(store, engine, wconf, input, tq, nsEff, widEff, syslog).flatMap { saved =>
+            startWithResolvedInput(store, engine, wconf, input, tq, nsEff, widEff, syslog, jwt).flatMap { saved =>
               if (saved.xid.exists(_.trim.nonEmpty)) {
                 (for {
                   resolved <- resolveWconfs(store, engine, saved.xid.toSeq, Some(RESOLVE_RID))
@@ -867,14 +867,14 @@ object WorkflowRegistry {
         f.andThen(logFail).onComplete(replyTo ! _)
         Behaviors.same
 
-      case StopWorkflowConfig(id, reason, replyTo) =>
+      case StopWorkflowConfig(id, reason, jwt, replyTo) =>
         log.info(s"StopWorkflowConfig: id=${id} reason='${reason.getOrElse("")}'")
-        store.getWConf(id).flatMap(wconf => WorkflowAssembly.stop(wconf, engine, store, reason, syslog = syslog)).andThen(logFail).onComplete(replyTo ! _)
+        store.getWConf(id).flatMap(wconf => WorkflowAssembly.stop(wconf, engine, store, reason, syslog = syslog, jwt = jwt)).andThen(logFail).onComplete(replyTo ! _)
         Behaviors.same
 
-      case CancelWorkflowConfig(id, reason, replyTo) =>
+      case CancelWorkflowConfig(id, reason, jwt, replyTo) =>
         log.info(s"CancelWorkflowConfig: id=${id} reason='${reason.getOrElse("")}'")
-        store.getWConf(id).flatMap(wconf => WorkflowAssembly.cancel(wconf, engine, store, reason, syslog = syslog)).andThen(logFail).onComplete(replyTo ! _)
+        store.getWConf(id).flatMap(wconf => WorkflowAssembly.cancel(wconf, engine, store, reason, syslog = syslog, jwt = jwt)).andThen(logFail).onComplete(replyTo ! _)
         Behaviors.same
 
       case SignalWorkflowConfig(id, name, payload, replyTo) =>

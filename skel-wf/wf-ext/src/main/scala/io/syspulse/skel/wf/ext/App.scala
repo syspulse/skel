@@ -51,7 +51,7 @@ case class Config(
   elasticUri: String = "es://", // --elasticUri : OpenSearch URI (es://, ess://, http://, https://). Default index detector-alert-search
 
   syslogUri: String = "none://", // --syslog.uri : none:// | stderr:// | http(s)://
-  syslogAuth: String = "file://ACCESS_TOKEN_DEV_ADMIN", // --syslog.auth : file://path | raw token
+  syslogAuth: String = "", // --syslog.auth : file://path | raw token; empty = use request JWT
 
   cmd: String = "server",
   params: Seq[String] = Seq(),
@@ -59,9 +59,14 @@ case class Config(
 
 object App extends skel.Server {
 
-  def syslogAuth(uri: String): String = uri.split("://").toList match {
-    case "file" :: path :: Nil => os.read(os.Path(path, os.pwd)).trim
-    case _ => uri
+  def syslogAuth(uri: String): String = {
+    val u = Option(uri).map(_.trim).getOrElse("")
+    if (u.isEmpty) ""
+    else u.split("://").toList match {
+      case "file" :: path :: Nil => os.read(os.Path(path, os.pwd)).trim
+      case "file" :: rest if rest.nonEmpty => os.read(os.Path(rest.mkString("://"), os.pwd)).trim
+      case _ => u
+    }
   }
 
   // Known CLI commands. The shared arg parser only recognises a command when it is the
@@ -165,7 +170,7 @@ object App extends skel.Server {
         ArgString('_', "elastic.uri", s"OpenSearch URI [es://,ess://,http://,https://] (def: ${d.elasticUri}; index defaults to detector-alert-search)"),
 
         ArgString('_', "syslog.uri", s"Workflow Syslog URI [none://,stderr://,http(s)://] (def: ${d.syslogUri})"),
-        ArgString('_', "syslog.auth", s"Workflow Syslog auth [file://path, token] (def: ${d.syslogAuth})"),
+        ArgString('_', "syslog.auth", s"Workflow Syslog auth [file://path, token]; empty = use request JWT (def: '${d.syslogAuth}')"),
 
         ArgCmd("server", s"Start Workflow REST server"),
         ArgCmd("schema", s"Create a WorkflowSchema from an Assembly DSL pipeline (param: pipeline)"),
@@ -249,7 +254,7 @@ object App extends skel.Server {
 
     val engine = newEngine()
     val syslog = SyslogClient(config.syslogUri,
-      if (config.syslogUri.startsWith("http")) syslogAuth(config.syslogAuth) else "")
+      if (config.syslogUri.startsWith("http") && config.syslogAuth.trim.nonEmpty) syslogAuth(config.syslogAuth) else "")
 
     // Render an EngineWorkflow tree for CLI output.
     def renderWorkflow(w: EngineWorkflow, indent: String = ""): String = {
@@ -496,16 +501,9 @@ object App extends skel.Server {
         }
 
       case "syslog" =>
-        
-        def parseArgs(params: Seq[String]): (Map[String, Any], Option[Long], Option[Long]) = {
-          val kv = SyslogClient.parseObj(params)
-          def lng(k: String): Option[Long] = kv.get(k).flatMap(v => Try(v.toString.toLong).toOption)
-          (kv - "tid" - "pid", lng("tid"), lng("pid"))
-        }
-
         config.params.toList match {
           case op :: id :: extra if op.trim.nonEmpty =>
-            val (kv, tid, pid) = parseArgs(extra)
+            val (kv, tid, pid) = SyslogClient.parseArgs(extra)
             val f = store.getWConf(id.toInt).flatMap(wconf => syslog.emit(store, wconf, op.trim.toUpperCase, kv, tid, pid))
             Try(Await.result(f, config.timeout.millis)) match {
               case Success(slog) => s"Syslog: ${slog}"

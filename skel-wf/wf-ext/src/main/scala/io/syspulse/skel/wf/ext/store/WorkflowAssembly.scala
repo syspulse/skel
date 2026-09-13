@@ -68,7 +68,7 @@ object WorkflowAssembly {
    */
   def start(wconf: WorkflowConfig, workflowType: String, engine: Engine, store: WorkflowStore, taskQueue: String,
             input: Option[String], ns: Option[String] = None, wid: Option[String] = None,
-            syslog: SyslogClient = SyslogClient.none)(implicit ec: ExecutionContext): Future[WorkflowConfig] = {
+            syslog: SyslogClient = SyslogClient.none, jwt: Option[String] = None)(implicit ec: ExecutionContext): Future[WorkflowConfig] = {
     val workflowId = wid.map(_.trim).filter(_.nonEmpty)
       .orElse(Option(wconf.title).map(_.trim).filter(_.nonEmpty))
       .getOrElse(wconf.name)
@@ -87,7 +87,7 @@ object WorkflowAssembly {
                    ("tq" -> taskQueue) ++
                    url.map("url" -> _).toMap
       saved   <- store.addWConf(wconf.copy(xid = Some(started.runtimeId), meta = Some(meta), updatedAt = System.currentTimeMillis()))
-      _       <- syslog.emit(store, saved, SyslogOp.CREATE)
+      _       <- syslog.emit(store, saved, SyslogOp.CREATE, jwt = jwt)
     } yield saved
   }
 
@@ -104,12 +104,12 @@ object WorkflowAssembly {
    * WorkflowConfig.status = TERMINATED and persist. `reason` is forwarded to the Engine.
    */
   def stop(wconf: WorkflowConfig, engine: Engine, store: WorkflowStore, reason: Option[String], ns: Option[String] = None,
-           syslog: SyslogClient = SyslogClient.none)(implicit ec: ExecutionContext): Future[WorkflowConfig] =
+           syslog: SyslogClient = SyslogClient.none, jwt: Option[String] = None)(implicit ec: ExecutionContext): Future[WorkflowConfig] =
     for {
       _       <- engine.terminate(ns.orElse(nsOf(wconf)), workflowIdOf(wconf), wconf.xid, reason)
       _       <- store.updateWConfStatus(wconf.id, WorkflowStatus.TERMINATED)
       updated  = wconf.copy(status = WorkflowStatus.TERMINATED, updatedAt = System.currentTimeMillis())
-      _       <- syslog.emit(store, updated, SyslogOp.DELETE)
+      _       <- syslog.emit(store, updated, SyslogOp.DELETE, jwt = jwt)
     } yield updated
 
   /**
@@ -117,12 +117,12 @@ object WorkflowAssembly {
    * set WorkflowConfig.status = CANCELED and persist. `reason` is forwarded to the Engine.
    */
   def cancel(wconf: WorkflowConfig, engine: Engine, store: WorkflowStore, reason: Option[String], ns: Option[String] = None,
-             syslog: SyslogClient = SyslogClient.none)(implicit ec: ExecutionContext): Future[WorkflowConfig] =
+             syslog: SyslogClient = SyslogClient.none, jwt: Option[String] = None)(implicit ec: ExecutionContext): Future[WorkflowConfig] =
     for {
       _       <- engine.cancel(ns.orElse(nsOf(wconf)), workflowIdOf(wconf), wconf.xid, reason)
       _       <- store.updateWConfStatus(wconf.id, WorkflowStatus.CANCELED)
       updated  = wconf.copy(status = WorkflowStatus.CANCELED, updatedAt = System.currentTimeMillis())
-      _       <- syslog.emit(store, updated, SyslogOp.UPDATE)
+      _       <- syslog.emit(store, updated, SyslogOp.UPDATE, jwt = jwt)
     } yield updated
 
   /**

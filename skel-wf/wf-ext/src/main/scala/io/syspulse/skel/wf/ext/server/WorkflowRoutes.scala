@@ -5,7 +5,7 @@ import scala.concurrent.Future
 
 import akka.http.scaladsl.server.Directives._
 import akka.http.scaladsl.model.StatusCodes
-import akka.http.scaladsl.server.{AuthorizationFailedRejection, Route}
+import akka.http.scaladsl.server.{AuthorizationFailedRejection, Directive1, Route}
 import akka.http.scaladsl.model._
 import io.syspulse.skel.ErrAuthorization
 
@@ -133,6 +133,16 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
       withConfig(id, storeOid(authn, oidParam), pid)(_ => inner)
     })
 
+  /** Bearer token from `Authorization` (used as Syslog HTTP auth when `syslog.auth` is not set). */
+  private def requestJwt: Directive1[Option[String]] =
+    optionalHeaderValueByName("Authorization").map {
+      case Some(h) =>
+        val v = h.trim
+        val tok = if (v.length > 7 && v.substring(0, 7).equalsIgnoreCase("Bearer ")) v.substring(7).trim else v
+        Option(tok).filter(_.nonEmpty)
+      case None => None
+    }
+
   // ---- WorkflowSchema asks ----
   def getWorkflowSchemas(from: Option[Long], size: Option[Long], entity: String, search: Option[String]): Future[Try[WorkflowSchemas]] = registry.ask(GetWorkflowSchemas(from, size, entity, search, _))
   def getWorkflowSchema(id: Int, entity: String): Future[Try[WorkflowSchemaView]] = registry.ask(GetWorkflowSchema(id, entity, _))
@@ -140,7 +150,7 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
   def createWorkflowSchemaDsl(req: WorkflowSchemaDslReq): Future[Try[WorkflowSchema]] = registry.ask(CreateWorkflowSchemaDsl(req, _))
   def updateWorkflowSchema(id: Int, req: WorkflowSchemaUpdateReq): Future[Try[WorkflowSchema]] = registry.ask(UpdateWorkflowSchema(id, req, _))
   def deleteWorkflowSchema(id: Int): Future[WorkflowActionRes] = registry.ask(DeleteWorkflowSchema(id, _))
-  def startWorkflowSchema(id: Int, taskQueue: Option[String], input: Option[String], config: Option[JsObject], wid: Option[String], ns: Option[String], oid: Option[String], pid: Option[String], author: Option[String], title: Option[String]): Future[Try[WorkflowConfigs]] = registry.ask(StartWorkflowSchema(id, taskQueue, input, config, wid, ns, oid, pid, author, title, _))
+  def startWorkflowSchema(id: Int, taskQueue: Option[String], input: Option[String], config: Option[JsObject], wid: Option[String], ns: Option[String], oid: Option[String], pid: Option[String], author: Option[String], title: Option[String], jwt: Option[String]): Future[Try[WorkflowConfigs]] = registry.ask(StartWorkflowSchema(id, taskQueue, input, config, wid, ns, oid, pid, author, title, jwt, _))
   def spawnWorkflowSchema(id: Int, taskQueue: Option[String], input: Option[String], config: Option[JsObject], wid: Option[String], ns: Option[String], oid: Option[String], pid: Option[String], author: Option[String], title: Option[String]): Future[Try[WorkflowConfigs]] = registry.ask(SpawnWorkflowSchema(id, taskQueue, input, config, wid, ns, oid, pid, author, title, _))
 
   // ---- WorkflowConfig asks ----
@@ -160,9 +170,9 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
   def linkWorkflowConfigLinked(req: WorkflowConfigDslReq, runtime: Option[EngineWorkflow], fallbackId: String): Future[Try[WorkflowConfig]] = registry.ask(LinkWorkflowConfigLinked(req, runtime, fallbackId, _))
   def updateWorkflowConfig(id: Int, req: WorkflowConfigUpdateReq, oid: Option[String], pid: Option[String]): Future[Try[WorkflowConfig]] = registry.ask(UpdateWorkflowConfig(id, req, oid, pid, _))
   def deleteWorkflowConfig(id: Int, oid: Option[String], pid: Option[String]): Future[WorkflowActionRes] = registry.ask(DeleteWorkflowConfig(id, oid, pid, _))
-  def startWorkflowConfig(id: Int, taskQueue: Option[String], input: Option[String], ns: Option[String], wid: Option[String]): Future[Try[WorkflowConfig]] = registry.ask(StartWorkflowConfig(id, taskQueue, input, ns, wid, _))
-  def stopWorkflowConfig(id: Int, reason: Option[String]): Future[Try[WorkflowConfig]] = registry.ask(StopWorkflowConfig(id, reason, _))
-  def cancelWorkflowConfig(id: Int, reason: Option[String]): Future[Try[WorkflowConfig]] = registry.ask(CancelWorkflowConfig(id, reason, _))
+  def startWorkflowConfig(id: Int, taskQueue: Option[String], input: Option[String], ns: Option[String], wid: Option[String], jwt: Option[String]): Future[Try[WorkflowConfig]] = registry.ask(StartWorkflowConfig(id, taskQueue, input, ns, wid, jwt, _))
+  def stopWorkflowConfig(id: Int, reason: Option[String], jwt: Option[String]): Future[Try[WorkflowConfig]] = registry.ask(StopWorkflowConfig(id, reason, jwt, _))
+  def cancelWorkflowConfig(id: Int, reason: Option[String], jwt: Option[String]): Future[Try[WorkflowConfig]] = registry.ask(CancelWorkflowConfig(id, reason, jwt, _))
   def signalWorkflowConfig(id: Int, name: String, payload: Option[String]): Future[Try[WorkflowConfig]] = registry.ask(SignalWorkflowConfig(id, name, payload, _))
 
   // ---- WorkflowGraf asks ----
@@ -341,7 +351,7 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
       content = Array(new Content(schema = new Schema(implementation = classOf[WorkflowConfig]))))))
   def startWorkflowConfigRoute(id: Int) = post {
     parameters("tq".?, "wid".?, "ns".?, "oid".?, "pid".?) { (tq, wid, ns, oidQ, pid) =>
-      authConfig(id, oidQ, pid) { complete(startWorkflowConfig(id, tq, None, ns, wid)) }
+      authConfig(id, oidQ, pid) { requestJwt { jwt => complete(startWorkflowConfig(id, tq, None, ns, wid, jwt)) } }
     }
   }
 
@@ -356,7 +366,7 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
       content = Array(new Content(schema = new Schema(implementation = classOf[WorkflowConfig]))))))
   def stopWorkflowConfigRoute(id: Int) = post {
     parameters("reason".?, "oid".?, "pid".?) { (reason, oidQ, pid) =>
-      authConfig(id, oidQ, pid) { complete(stopWorkflowConfig(id, reason)) }
+      authConfig(id, oidQ, pid) { requestJwt { jwt => complete(stopWorkflowConfig(id, reason, jwt)) } }
     }
   }
 
@@ -371,7 +381,7 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
       content = Array(new Content(schema = new Schema(implementation = classOf[WorkflowConfig]))))))
   def cancelWorkflowConfigRoute(id: Int) = post {
     parameters("reason".?, "oid".?, "pid".?) { (reason, oidQ, pid) =>
-      authConfig(id, oidQ, pid) { complete(cancelWorkflowConfig(id, reason)) }
+      authConfig(id, oidQ, pid) { requestJwt { jwt => complete(cancelWorkflowConfig(id, reason, jwt)) } }
     }
   }
 
@@ -473,17 +483,19 @@ class WorkflowRoutes(registry: ActorRef[Command], engine: Engine)(implicit conte
     parameters("tq".?, "wid".?, "ns".?, "oid".?, "pid".?, "author".?) { (tq, wid, ns, oidQ, pidQ, authorQ) =>
       // any authenticated user may spawn/start a workflow for their own oid (admin/service: any oid).
       authenticate()(authn => authorize(canAccessOid(authn, oidQ)) {
-        val oid = storeOid(authn, oidQ)
-        val pid = oidOpt(pidQ)
-        val author = oidOpt(authorQ).orElse(ExtAuth.getOwner(authn, "upn").filter(_.nonEmpty))
-        def go(input: Option[String], config: Option[JsObject], title: Option[String]) =
-          if (spawn) spawnWorkflowSchema(id, tq, input, config, wid, ns, oid, pid, author, title)
-          else startWorkflowSchema(id, tq, input, config, wid, ns, oid, pid, author, title)
-        entity(as[WorkflowSchemaStartReq]) { req =>
-          val input = req.input.flatMap(WorkflowRoutes.startInputAsIs)
-          complete(go(input, req.config, req.title))
-        } ~
-        complete(go(None, None, None))
+        requestJwt { jwt =>
+          val oid = storeOid(authn, oidQ)
+          val pid = oidOpt(pidQ)
+          val author = oidOpt(authorQ).orElse(ExtAuth.getOwner(authn, "upn").filter(_.nonEmpty))
+          def go(input: Option[String], config: Option[JsObject], title: Option[String]) =
+            if (spawn) spawnWorkflowSchema(id, tq, input, config, wid, ns, oid, pid, author, title)
+            else startWorkflowSchema(id, tq, input, config, wid, ns, oid, pid, author, title, jwt)
+          entity(as[WorkflowSchemaStartReq]) { req =>
+            val input = req.input.flatMap(WorkflowRoutes.startInputAsIs)
+            complete(go(input, req.config, req.title))
+          } ~
+          complete(go(None, None, None))
+        }
       })
     }
   }

@@ -20,13 +20,19 @@ import io.syspulse.skel.wf.ext.syslog.{SyslogClient, SyslogOp, SyslogRecord}
 
 class SyslogMem extends SyslogClient {
   private val buf = new java.util.concurrent.ConcurrentLinkedQueue[SyslogRecord]()
-  def send(rec: SyslogRecord): Future[Unit] = { buf.add(rec); Future.successful(()) }
+  private val toks = new java.util.concurrent.ConcurrentLinkedQueue[Option[String]]()
+  def send(rec: SyslogRecord, jwt: Option[String] = None): Future[Unit] = {
+    buf.add(rec)
+    toks.add(jwt)
+    Future.successful(())
+  }
   def records: Seq[SyslogRecord] = buf.asScala.toSeq
-  def clear(): Unit = buf.clear()
+  def jwts: Seq[Option[String]] = toks.asScala.toSeq
+  def clear(): Unit = { buf.clear(); toks.clear() }
 }
 
 class SyslogBoom extends SyslogClient {
-  def send(rec: SyslogRecord): Future[Unit] = Future.failed(new RuntimeException("syslog boom"))
+  def send(rec: SyslogRecord, jwt: Option[String] = None): Future[Unit] = Future.failed(new RuntimeException("syslog boom"))
 }
 
 class WorkflowSyslogSpec extends AnyWordSpec with Matchers with ScalatestRouteTest with BeforeAndAfterAll with WfRouteTest {
@@ -78,6 +84,7 @@ class WorkflowSyslogSpec extends AnyWordSpec with Matchers with ScalatestRouteTe
       recs.head.obj("title") shouldBe started.title
       recs.head.obj("xid") shouldBe started.xid.get
       recs.head.obj("type") shouldBe sc.name
+      syslog.jwts shouldBe Seq(Some(adminJwt))
     }
 
     "emit UPDATE on POST /config/{id}/cancel" in {
@@ -96,6 +103,7 @@ class WorkflowSyslogSpec extends AnyWordSpec with Matchers with ScalatestRouteTe
       recs.map(_.op) shouldBe Seq(SyslogOp.UPDATE)
       recs.head.eid shouldBe started.id
       recs.head.obj("type") shouldBe sc.name
+      syslog.jwts shouldBe Seq(Some(adminJwt))
     }
 
     "emit DELETE on POST /config/{id}/stop" in {
@@ -114,6 +122,7 @@ class WorkflowSyslogSpec extends AnyWordSpec with Matchers with ScalatestRouteTe
       recs.map(_.op) shouldBe Seq(SyslogOp.DELETE)
       recs.head.eid shouldBe started.id
       recs.head.obj("type") shouldBe sc.name
+      syslog.jwts shouldBe Seq(Some(adminJwt))
     }
 
     "not emit on POST /schema/{id}/spawn" in {
