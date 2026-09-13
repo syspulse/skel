@@ -23,14 +23,15 @@ import io.syspulse.skel.wf.ext.syslog.SyslogRecordJson._
 trait SyslogClient {
   def send(rec: SyslogRecord): Future[Unit]
 
-  def emit(store: WorkflowStore, wconf: WorkflowConfig, op: String, extra: Map[String, Any] = Map.empty)
+  def emit(store: WorkflowStore, wconf: WorkflowConfig, op: String, extra: Map[String, Any] = Map.empty,
+           tid: Option[Long] = None, pid: Option[Long] = None)
           (implicit ec: ExecutionContext): Future[Unit] = {
     val f = store.getWSchemaOpt(wconf.sid).flatMap { schema =>
       val schemaName = schema.map(_.name).getOrElse {
         SyslogClient.log.warn(s"syslog ${op} WorkflowConfig(${wconf.id}): WorkflowSchema(${wconf.sid}) not found")
         ""
       }
-      send(SyslogRecord.of(wconf, op, schemaName, extra))
+      send(SyslogRecord.of(wconf, op, schemaName, extra, tid, pid))
     }
     f.recover {
       case e =>
@@ -42,7 +43,8 @@ trait SyslogClient {
 
 object SyslogNone extends SyslogClient {
   def send(rec: SyslogRecord): Future[Unit] = Future.successful(())
-  override def emit(store: WorkflowStore, wconf: WorkflowConfig, op: String, extra: Map[String, Any] = Map.empty)
+  override def emit(store: WorkflowStore, wconf: WorkflowConfig, op: String, extra: Map[String, Any] = Map.empty,
+                    tid: Option[Long] = None, pid: Option[Long] = None)
                    (implicit ec: ExecutionContext): Future[Unit] = Future.successful(())
 }
 
@@ -93,4 +95,5 @@ object SyslogClient {
         else -1
       if (i > 0) Some(p.substring(0, i) -> (p.substring(i + 1): Any)) else None
     }.toMap
+
 }

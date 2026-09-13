@@ -179,7 +179,7 @@ object App extends skel.Server {
         ArgCmd("cancel", s"Cancel (request-cancel) a WorkflowConfig's running Engine workflow -> status=CANCELED (param: <configId>, --reason <reason>); requires --engine"),
         ArgCmd("signal", s"Signal a WorkflowConfig's running Engine workflow (params: <configId> [signalName=CONTINUE] [payloadJson]); requires --engine"),
         ArgCmd("copy", s"Copy from --datastore <src> to --datastore2 <dst> (params: <type> [id]; type: all | WorkflowSchema | WorkflowConfig | DetectorSchema | DetectorConfig)"),
-        ArgCmd("syslog", s"Send a Workflow Syslog record (params: <op> <configId> [key=value ...]; op: CREATE|UPDATE|DELETE)"),
+        ArgCmd("syslog", s"Send a Workflow Syslog record (params: <op> <configId> [tid=N] [pid=N] [key=value ...]; op: CREATE|UPDATE|DELETE)"),
 
         ArgParam("<params>", "DSL pipeline, e.g. 'Detector.a -> Detector.b -> Detector.c'"),
         ArgLogging(),
@@ -496,16 +496,23 @@ object App extends skel.Server {
         }
 
       case "syslog" =>
+        
+        def parseArgs(params: Seq[String]): (Map[String, Any], Option[Long], Option[Long]) = {
+          val kv = SyslogClient.parseObj(params)
+          def lng(k: String): Option[Long] = kv.get(k).flatMap(v => Try(v.toString.toLong).toOption)
+          (kv - "tid" - "pid", lng("tid"), lng("pid"))
+        }
+
         config.params.toList match {
-          case op :: id :: extra if op.trim.nonEmpty =>            
-            val kv = SyslogClient.parseObj(extra)
-            val f = store.getWConf(id.toInt).flatMap(wconf => syslog.emit(store, wconf, op.trim.toUpperCase, kv))
+          case op :: id :: extra if op.trim.nonEmpty =>
+            val (kv, tid, pid) = parseArgs(extra)
+            val f = store.getWConf(id.toInt).flatMap(wconf => syslog.emit(store, wconf, op.trim.toUpperCase, kv, tid, pid))
             Try(Await.result(f, config.timeout.millis)) match {
               case Success(slog) => s"Syslog: ${slog}"
               case Failure(e) => throw e
             }
           case _ =>
-            s"Usage: syslog <op> <configId> [key=value ...]  (op: ${SyslogOp.CREATE}|${SyslogOp.UPDATE}|${SyslogOp.DELETE})"
+            s"Usage: syslog <op> <configId> [tid=N] [pid=N] [key=value ...]  (op: ${SyslogOp.CREATE}|${SyslogOp.UPDATE}|${SyslogOp.DELETE})"
         }
 
       case x =>

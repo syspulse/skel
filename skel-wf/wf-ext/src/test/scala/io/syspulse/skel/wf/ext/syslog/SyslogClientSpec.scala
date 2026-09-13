@@ -50,6 +50,24 @@ class SyslogClientSpec extends AnyWordSpec with Matchers with BeforeAndAfterAll 
       obj("xid") shouldBe JsString("run-xyz")
       obj("type") shouldBe JsString("PoR-Flow")
       obj("k") shouldBe JsString("v")
+      js.fields("tid") shouldBe JsNumber(0)
+      js.fields("pid") shouldBe JsNumber(0)
+    }
+    "take tid/pid from WorkflowConfig.oid/pid and allow overrides" in {
+      val now = 1L
+      val wconf = WorkflowConfig(
+        id = 7, sid = 3, createdAt = now, updatedAt = now, status = "RUNNING",
+        name = "cfg-7", version = "1.0.0", title = "Title 7", description = "", author = "",
+        icon = None, tags = Seq(), config = None,
+        graph = io.hacken.ext.wf.WorkflowGraf(id = 0),
+        oid = Some("10"), pid = Some("20"),
+      )
+      val fromConf = SyslogRecord.of(wconf, SyslogOp.CREATE, "PoR-Flow")
+      fromConf.tid shouldBe 10L
+      fromConf.pid shouldBe 20L
+      val over = SyslogRecord.of(wconf, SyslogOp.CREATE, "PoR-Flow", tid = Some(1L), pid = Some(2L))
+      over.tid shouldBe 1L
+      over.pid shouldBe 2L
     }
   }
 
@@ -99,6 +117,12 @@ class SyslogClientSpec extends AnyWordSpec with Matchers with BeforeAndAfterAll 
   "SyslogClient.parseObj" should {
     "parse key=value and key:value" in {
       SyslogClient.parseObj(Seq("a=1", "b:two", "skip")) shouldBe Map("a" -> "1", "b" -> "two")
+    }
+    "lift tid=/pid= out of extras after configId" in {
+      val (kv, tid, pid) = SyslogClient.parseArgs(Seq("tid=11", "pid=22", "k=v"))
+      kv shouldBe Map("k" -> "v")
+      tid shouldBe Some(11L)
+      pid shouldBe Some(22L)
     }
   }
 
