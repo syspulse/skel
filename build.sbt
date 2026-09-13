@@ -1420,6 +1420,8 @@ lazy val wf_ext = (project in file("skel-wf/wf-ext"))
       libOsLib,
       libUpickleLib,
       libEmbeddedPostgres,
+      libElastic4s,
+      libElastic4sAkka,
     ),
 
     // Force gRPC version to match Temporal SDK requirements (mirrors wf_temporal)
