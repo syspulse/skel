@@ -25,7 +25,31 @@ abstract class SolidityEntityNamed(sig:String) extends SolidityEntity {
 
   val types:String = {
     val parenIndex = sig.indexOf('(')
-    if (parenIndex == -1) "" else sig.substring(parenIndex + 1, sig.lastIndexOf(')'))
+    if (parenIndex == -1) ""
+    else {
+      val close = SolidityEntityNamed.matchingParen(sig, parenIndex)
+      if (close < 0) sig.substring(parenIndex + 1)
+      else sig.substring(parenIndex + 1, close)
+    }
+  }
+}
+
+object SolidityEntityNamed {
+  /** Index of the ')' matching `s(openAt)` (`s(openAt)` must be `'('`). */
+  def matchingParen(s: String, openAt: Int): Int = {
+    var depth = 0
+    var i = openAt
+    while (i < s.length) {
+      s.charAt(i) match {
+        case '(' => depth += 1
+        case ')' =>
+          depth -= 1
+          if (depth == 0) return i
+        case _ =>
+      }
+      i += 1
+    }
+    -1
   }
 }
 

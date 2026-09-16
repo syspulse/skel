@@ -3,6 +3,7 @@ package io.syspulse.skel.crypto.eth
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import scala.util.Success
+import scala.sys.process._
 
 object TestEvents {
   val EVENTS_DEFAULT = """
@@ -481,6 +482,35 @@ error PolicyRunError(bytes4 selector, address policy, bytes[] errorReasons);
     parsed(1).sig shouldBe "PolicyRunError(bytes4,address,bytes[])"
   }
 
+  it should "parse tuple parameters, nested tuples, and arrays of tuples" in {
+    val errors = """
+error PolicyRunRejected(address,string,(bytes4, address, bytes, bytes));
+error NestedTuple(uint256,(address,bytes32));
+error NestedNamed(uint256 x, (address a, bytes32 b) inner);
+error TupleInTuple((uint256,(address,bytes)) payload);
+error ArrayOfTuples((uint256,address)[] items);
+error ArrayOfNestedTuples((uint256,(bytes4,bytes))[] items);
+error TupleOfTupleArrays(((uint256,address)[],(int256,int8)) data);
+error NamedTupleFields((bytes4 selector, address sender, bytes data, bytes context) payload);
+"""
+    val parsed = SolidityParser.parseErrors(errors)
+    parsed.map(_.sig) shouldBe Seq(
+      "PolicyRunRejected(address,string,(bytes4,address,bytes,bytes))",
+      "NestedTuple(uint256,(address,bytes32))",
+      "NestedNamed(uint256,(address,bytes32))",
+      "TupleInTuple((uint256,(address,bytes)))",
+      "ArrayOfTuples((uint256,address)[])",
+      "ArrayOfNestedTuples((uint256,(bytes4,bytes))[])",
+      "TupleOfTupleArrays(((uint256,address)[],(int256,int8)))",
+      "NamedTupleFields((bytes4,address,bytes,bytes))",
+    )
+    parsed.foreach { e =>
+      withClue(s"${e.sig}: ") {
+        e.sigHex.toLowerCase shouldBe Seq("cast", "sig", e.sig).!!.trim.toLowerCase
+      }
+    }
+  }
+
   it should "parse errors with complex parameter types" in {
     val errors = """
 error SourceExists(bytes32 credentialTypeId, address identityRegistry, address credentialRegistry);
@@ -663,6 +693,22 @@ error AnotherComplexError(mapping(address => uint256) balances, struct User user
     d1.get shouldBe "PolicyRunRejected(0xa9059cbb,0xee8031f530845d8f72a54d8cc58f56dc86e9a56f)"
   }
 
+  it should "decode error data PolicyRunRejected(address,string,(bytes4,address,bytes,bytes))" in {
+    val output = "0xfbdad4f400000000000000000000000027b02ea203ca10a9ab0ba5edc8712bf3ec1d873b000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000c000000000000000000000000000000000000000000000000000000000000000226163636f756e74206964656e746974792076616c69646174696f6e206661696c656400000000000000000000000000000000000000000000000000000000000040c10f1900000000000000000000000000000000000000000000000000000000000000000000000000000000497e0fa8becfa2f2d222b1bfc39ed52a05b7b36c000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000000000000000000000000000000000000000e000000000000000000000000000000000000000000000000000000000000000400000000000000000000000007505bf9eb0954ae40db48feef8388c8f0bbfa30a00000000000000000000000000000000000000000001a78439543524cf0378010000000000000000000000000000000000000000000000000000000000000000"
+    val errors = SolidityParser.parseErrors("""
+error PolicyRunRejected(address,string,(bytes4, address, bytes, bytes));
+""")
+    errors should have size 1
+    errors.head.sig shouldBe "PolicyRunRejected(address,string,(bytes4,address,bytes,bytes))"
+    errors.head.types shouldBe "address,string,(bytes4,address,bytes,bytes)"
+    errors.head.sigHex shouldBe "0xfbdad4f4"
+
+    val d1 = SolidityError.decodeErrorData(errors, output)
+    info(s"d1: ${d1}")
+    d1 should be a Symbol("Success")
+    d1.get shouldBe """PolicyRunRejected(0x27b02ea203ca10a9ab0ba5edc8712bf3ec1d873b,"account identity validation failed",(0x40c10f19,0x497e0fa8becfa2f2d222b1bfc39ed52a05b7b36c,0x0000000000000000000000007505bf9eb0954ae40db48feef8388c8f0bbfa30a00000000000000000000000000000000000000000001a78439543524cf037801,0x))"""
+  }
+
   "SolidityError name and types" should "extract name correctly" in {
     val error = new SolidityError("Unauthorized()")
     error.name shouldBe "Unauthorized"
@@ -743,7 +789,76 @@ error AnotherComplexError(mapping(address => uint256) balances, struct User user
     error.types shouldBe "bytes32[],address[2],uint256[][3]"
   }
 
-   
+  it should "extract types from error with nested tuple parameters" in {
+    val error = new SolidityError("PolicyRunRejected(address,string,(bytes4,address,bytes,bytes))")
+    error.types shouldBe "address,string,(bytes4,address,bytes,bytes)"
+  }
+
+}
+
+class SolidityErrorTupleCastSpec extends AnyFlatSpec with Matchers {
+  import scala.sys.process._
+
+  private def castSig(sig: String): String =
+    Seq("cast", "sig", sig).!!.trim
+
+  // Same errors as skel-crypto/ERRORS-1.sol (tuple form of Payload)
+  private val ERRORS_1 = """
+error TargetNotAttached(address);
+
+  error TargetAlreadyAttached(address);
+
+  error PolicyEngineUndefined();
+
+  error PolicyRunRejected(address,string,(bytes4, address, bytes, bytes));
+
+  error PolicyMapperError(address, bytes, (bytes4, address, bytes, bytes));
+
+  error PolicyRejected(string);
+
+  error PolicyRunError(address, bytes, (bytes4, address, bytes, bytes));
+
+  error PolicyRunUnauthorizedError(address);
+
+  error PolicyPostRunError(address , bytes , (bytes4, address, bytes, bytes));
+
+  error UnsupportedSelector(bytes4);
+
+  error PolicyActionError(address , bytes );
+
+  error PolicyConfigurationError(address , bytes);
+  
+  error PolicyConfigurationVersionError(address , uint256 , uint256 );
+  
+  error ExtractorError(address , bytes , (bytes4, address, bytes, bytes));
+"""
+
+  "SolidityParser.parseErrors (ERRORS-1 tuples)" should "match canonical signatures and cast sig selectors" in {
+    val parsed = SolidityParser.parseErrors(ERRORS_1)
+    parsed.map(_.sig) shouldBe Seq(
+      "TargetNotAttached(address)",
+      "TargetAlreadyAttached(address)",
+      "PolicyEngineUndefined()",
+      "PolicyRunRejected(address,string,(bytes4,address,bytes,bytes))",
+      "PolicyMapperError(address,bytes,(bytes4,address,bytes,bytes))",
+      "PolicyRejected(string)",
+      "PolicyRunError(address,bytes,(bytes4,address,bytes,bytes))",
+      "PolicyRunUnauthorizedError(address)",
+      "PolicyPostRunError(address,bytes,(bytes4,address,bytes,bytes))",
+      "UnsupportedSelector(bytes4)",
+      "PolicyActionError(address,bytes)",
+      "PolicyConfigurationError(address,bytes)",
+      "PolicyConfigurationVersionError(address,uint256,uint256)",
+      "ExtractorError(address,bytes,(bytes4,address,bytes,bytes))",
+    )
+
+    parsed.foreach { e =>
+      withClue(s"${e.sig}: ") {
+        e.sigHex.toLowerCase shouldBe castSig(e.sig).toLowerCase
+      }
+    }
+  }
+
 }
 
 // Test for SolidityParser.parseFunctionsFromAbi

@@ -107,10 +107,55 @@ error Unauthorized();
     
     params.toArray
   }
+
+  /** Index of the ')' matching `s(openAt)` (`s(openAt)` must be `'('`). */
+  private def matchingParen(s: String, openAt: Int): Int = {
+    var depth = 0
+    var i = openAt
+    while (i < s.length) {
+      s.charAt(i) match {
+        case '(' => depth += 1
+        case ')' =>
+          depth -= 1
+          if (depth == 0) return i
+        case _ =>
+      }
+      i += 1
+    }
+    -1
+  }
+
+  /** Split `(uint256,address)[][] name` rest into array suffix and ignored name. */
+  private def splitArraySuffix(rest: String): (String, String) = {
+    val t = rest.trim
+    val sb = new StringBuilder
+    var i = 0
+    while (i < t.length && t.charAt(i) == '[') {
+      val j = t.indexOf(']', i)
+      if (j < 0) return (sb.toString, t)
+      sb.append(t.substring(i, j + 1))
+      i = j + 1
+    }
+    (sb.toString, t.substring(i).trim)
+  }
   
   private def cleanParameter(param: String): String = {
+    val t = param.trim
+    if (t.isEmpty) return ""
+
+    // Tuple / struct encoding: `(t0,t1,...)` plus optional `[]` / `[n]` suffix, optional name
+    if (t.startsWith("(")) {
+      val close = matchingParen(t, 0)
+      if (close > 0) {
+        val inner = t.substring(1, close)
+        val (arrays, _) = splitArraySuffix(t.substring(close + 1))
+        val innerTypes = parseParameters(inner).map(cleanParameter).filter(_.nonEmpty)
+        return s"(${innerTypes.mkString(",")})$arrays"
+      }
+    }
+
     // Remove parameter name and "indexed" keyword
-    val parts = param.trim().split("\\s+")
+    val parts = t.split("\\s+")
     
     // Filter out "indexed" keyword and parameter names
     val filteredParts = parts.filter { part =>

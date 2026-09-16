@@ -129,9 +129,9 @@ object AppEvm extends {
     val ERRORS = config.errors.foldLeft(Map.empty[String,SolidityError])((acc,e) => acc ++ SolidityParser.parseErrors(e).map(ee => ee.sigHex -> ee))
     val FUNCTIONS = config.abis.foldLeft(Map.empty[String,SolidityFunc])((acc,a) => acc ++ SolidityParser.parseFunctionsFromAbi(a).map(e => e.sigHex -> e))
 
-    Console.err.println(s"EVENTS: ${EVENTS}")
-    Console.err.println(s"ERRORS: ${ERRORS}")
-    Console.err.println(s"FUNCTIONS: ${FUNCTIONS}")
+    Console.err.println(s"EVENTS: ${EVENTS.mkString("\n")}")
+    Console.err.println(s"ERRORS: ${ERRORS.mkString("\n")}")
+    Console.err.println(s"FUNCTIONS: ${FUNCTIONS.mkString("\n")}")
 
     val r = config.cmd match {
       case "error" => 
@@ -144,13 +144,15 @@ object AppEvm extends {
 
         //Eth.getTxError(tx)(web3)
         for {
-          r <- Eth.getTxError(tx)(web3)
+          r <- Eth.getTxError(tx)(web3)          
           reason <- {
-            if(r._3.isDefined)
-              Success(None)
-            else 
+            Console.err.println(s"r=${r}")
+
+            // if(r._3.isDefined)
+            //   Success(None)
+            // else 
             if(r._2.isDefined) {
-              // parse output
+              // parse output              
               val reason = SolidityError.decodeErrorData(ERRORS.values.toSeq,r._2.get)
               Success(reason.toOption)
             } else {
