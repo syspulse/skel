@@ -168,7 +168,7 @@ object WorkflowStore {
       )),
       name = dschema.name, 
       source = DETECTOR_CONFIG_SOURCE, 
-      tags = Seq(), 
+      tags = dschema.tags, 
       config = dschema.schema.map(JsonSchemaDefault.of), // instantiate default config from the JsonSchema spec
       destinations = Seq(),
     )
