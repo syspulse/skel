@@ -16,8 +16,8 @@ MAIN=${2}
 shift
 shift
 
-#ARGS="$@"
-ARGS=$@
+# Keep each argument, including spaces inside a single argument.
+ARGS=("$@")
 
 if [ "$CWD" != "" ]; then
    APP_HOME=$CWD
@@ -38,7 +38,7 @@ if [ "$APP_EXEC" == "bloop" ]; then
       # to be compatibble with old scripts (to be deprecated)
       >&2 echo "OPT: $OPT"
       >&2 echo "JAVA_OPTS: $JAVA_OPTS"
-      >&2 echo "ARGS: $ARGS"
+      >&2 echo "ARGS: ${ARGS[*]}"
       >&2 echo "SITE: ${SITE}"
       >&2 echo "CONFIG: ${CONFIG}"
       >&2 echo "MEM: ${MEM}"
@@ -47,7 +47,7 @@ if [ "$APP_EXEC" == "bloop" ]; then
       >&2 echo "pwd: `pwd`"
   fi
   
-  exec bloop run ${APP_PROJECT} -c $SBT_ROOT/.bloop -m ${MAIN} -- -J-Dconfig.resource=$CONFIG -J-Dcolor $ARGS
+  exec bloop run ${APP_PROJECT} -c $SBT_ROOT/.bloop -m ${MAIN} -- -J-Dconfig.resource=$CONFIG -J-Dcolor "${ARGS[@]}"
 fi
 
 # fat jar
@@ -86,7 +86,7 @@ if [ "$DEBUG" != "" ]; then
    # to be compatibble with old scripts (to be deprecated)
    >&2 echo "OPT: $OPT"
    >&2 echo "JAVA_OPTS: $JAVA_OPTS"
-   >&2 echo "ARGS: $ARGS"
+   >&2 echo "ARGS: ${ARGS[*]}"
    >&2 echo "SITE: ${SITE}"
    >&2 echo "CONFIG: ${CONFIG}"
    >&2 echo "MEM: ${MEM}"
@@ -101,8 +101,8 @@ fi
 # JAVA_OPTS should be overriden by old script parameters like $OPT
 
 # WARNING: Experiment no-globbing !
-# WARNING: $ARGS must not be quoted or it will squash multiple arguments from the launch script.
+# "${ARGS[@]}" keeps each argument separate and preserves spaces inside it.
 # NOTE: I think the only thing which is extremely stupid in Linux/Unix is SH/BASH 
 set -o noglob
-exec $JAVA_HOME/bin/java -Xss${STACK} -Xms${MEM} -Xmx${MEM} $JAVA_OPTS -Dcolor -Dconfig.resource=$CONFIG -cp $CP $AGENT $OPT $MAIN $ARGS
+exec $JAVA_HOME/bin/java -Xss${STACK} -Xms${MEM} -Xmx${MEM} $JAVA_OPTS -Dcolor -Dconfig.resource=$CONFIG -cp $CP $AGENT $OPT $MAIN "${ARGS[@]}"
 set +o noglob
