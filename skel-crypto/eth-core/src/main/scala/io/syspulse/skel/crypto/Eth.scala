@@ -312,7 +312,7 @@ object Eth {
 
   def strToWei(v:String)(implicit web3:Web3jTrace):Try[BigInt] = {
     v.trim.toLowerCase.split("\\s+").toList match {
-      case "" :: Nil =>
+      case "" :: Nil | "0" :: Nil =>
         Success(0)
         
       case ("current" | "market") :: Nil =>
@@ -412,7 +412,9 @@ object Eth {
       valueWei <- strToWei(value)
       gasPriceWei <- strToWei(gasPrice)
       gasTipWei <- strToWei(gasTip)
-      sig <- signTransaction(sk,
+      sig <- {
+        log.info(s"signTransaction: ${sk}, ${to}, ${valueWei}, ${nonceTx}, ${gasPriceWei}, ${gasTipWei}, ${gasLimit}, ${data}, ${chainId}")
+        signTransaction(sk,
              to, 
              valueWei,
              nonceTx, 
@@ -421,6 +423,7 @@ object Eth {
              gasLimit,
              data,
              chainId)
+      }
       r <- transaction(sig)
     } yield r
   }

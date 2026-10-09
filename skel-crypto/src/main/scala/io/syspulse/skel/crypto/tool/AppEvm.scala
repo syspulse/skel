@@ -28,7 +28,7 @@ object AppEvm extends {
   val log = Logger(this.getClass)
 
   case class Config(
-    ethRpcUrl:String="http://geth:8545",
+    ethRpcUrl:String="http://localhost:8545",
     from:String = "0x0000000000000000000000000000000000000000",
     block:Option[Long] = None,
     
@@ -42,6 +42,12 @@ object AppEvm extends {
     errors:Seq[String] = Seq(),
     events:Seq[String] = Seq(),
     abis:Seq[String] = Seq(),
+
+    gasLimit:Long = 21000,
+    gasFee:String = "1.0",
+    gasTip:String = "0.5",
+
+    chain:String = "sepolia://",
 
     cmd:String = "call",
     params:Seq[String] = Seq()
@@ -71,6 +77,12 @@ object AppEvm extends {
         ArgString('_', "events",s"Events (def: ${d.events})"),
         ArgString('_', "abis",s"ABIs (def: ${d.abis})"),
 
+        ArgLong('_', "gas.limit",s"Gas limit (def: ${d.gasLimit})"),
+        ArgString('_', "gas.fee",s"Gas fee price (def: ${d.gasFee})"),
+        ArgString('_', "gas.tip",s"Gas tip (def: ${d.gasTip})"),
+
+        ArgString('_', "chain",s"Chain ([sepolia://,base://] def: ${d.chain})"),
+
         ArgCmd("call","eth_call: [address] function(params,...)(return)"),
         ArgCmd("call-async","eth_call: [address] function(params,...)(return)"),
         ArgCmd("encode","function(params,...)(return)"),
@@ -91,6 +103,8 @@ object AppEvm extends {
         ArgCmd("trace-tx-async","debug_traceTransaction"),
 
         ArgCmd("error","Decode Transactionerror"),
+        
+        ArgCmd("transaction","Send transaction"),
 
         ArgParam("<params>","..."),
 
@@ -113,6 +127,12 @@ object AppEvm extends {
 
       delay = c.getLong("delay").getOrElse(d.delay),
       format = c.getString("format").getOrElse(d.format),
+
+      gasLimit = c.getLong("gas.limit").getOrElse(d.gasLimit),
+      gasFee = c.getString("gas.fee").getOrElse(d.gasFee),
+      gasTip = c.getString("gas.tip").getOrElse(d.gasTip),
+
+      chain = c.getString("chain").getOrElse(d.chain),
 
       cmd = c.getCmd().getOrElse(d.cmd),
       params = c.getParams()
@@ -326,6 +346,33 @@ object AppEvm extends {
           .map(b => {
             s"block=${b.getNumber()},timestamp=${b.getTimestamp()},hash=${b.getHash()},tx=${b.getTransactions().size()}"
           })
+
+      case "transaction" => 
+        if(config.params.size < 2) {
+          Console.err.println("transaction: <contract> <value> [data]")
+          sys.exit(1)
+        }
+
+        val to = config.params(0)
+        val value = config.params(1)
+        // calldata as UTF-8 text, hex-encoded so Etherscan can render it as text
+        val data = config.params.drop(2).headOption match {
+          case Some(d) =>
+            Some(Util.hex(d.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+          case None =>
+            None
+        }
+
+        Eth.transaction(
+          sk = resolveFrom(config.from).get,  // treat as private key
+          to = to,
+          value = value,
+          gasPrice = config.gasFee,
+          gasTip = config.gasTip,
+          gasLimit = config.gasLimit,          
+          data = data,
+          chainId = resolveChain(config.chain).get
+        )
     }
     
     Console.println(result(r,config.format))
@@ -338,6 +385,33 @@ object AppEvm extends {
       sys.exit(0)
     }
     
+  }
+
+  def resolveFrom(from:String):Try[String] = {
+    from.split("://").toList match {
+       case "sk" :: sk :: Nil if sk.length == 64 + 2 => Success(sk)
+       case "sk" :: sk :: Nil => Failure(new IllegalArgumentException(s"Invalid private key: ${sk}"))
+       case "addr" :: addr :: Nil if addr.length == 42 => Success(addr)
+       case "addr" :: addr :: Nil => Failure(new IllegalArgumentException(s"Invalid address: ${addr}"))
+       case a :: Nil if(a.startsWith("0x")) && a.length == 42 => Success(a)
+       case a :: Nil if(a.length == 40) => Success("0x"+a)
+       case a => Failure(new IllegalArgumentException(s"Invalid address format: ${a}"))
+    }      
+  }
+
+  def resolveChain(chain:String):Try[Long] = {
+    chain.split("://").toList match {
+      case "anvil" :: Nil => Success(31337)
+      case "sepolia" :: Nil => Success(11155111)
+      case "base" :: Nil => Success(8453)
+      case id :: Nil => // treat as chain ID
+        try {
+          Success(id.toLong)
+        } catch {
+          case e:NumberFormatException => Failure(new IllegalArgumentException(s"Invalid chain ID: ${id}"))
+        }
+      case a => Failure(new IllegalArgumentException(s"Invalid chain format: '${a}'"))
+    }
   }
 
   def result(r:Any,format:String):String = {
