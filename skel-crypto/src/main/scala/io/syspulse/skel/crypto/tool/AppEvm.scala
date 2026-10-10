@@ -21,6 +21,7 @@ import scala.concurrent.Await
 import io.syspulse.skel.crypto.eth.Web3jTrace
 import io.syspulse.skel.crypto.eth.{SolidityEvent,SolidityError,SolidityFunc,SolidityParser}
 import io.syspulse.skel.crypto.eth.TokenUtil
+import org.web3j.crypto.Credentials
 
 object AppEvm extends {
   implicit val ec: scala.concurrent.ExecutionContext = scala.concurrent.ExecutionContext.global
@@ -44,8 +45,8 @@ object AppEvm extends {
     abis:Seq[String] = Seq(),
 
     gasLimit:Long = 21000,
-    gasFee:String = "1.0",
-    gasTip:String = "0.5",
+    gasFee:String = "1 gwei",
+    gasTip:String = "0.5 gwei",
 
     chain:String = "sepolia://",
 
@@ -105,6 +106,7 @@ object AppEvm extends {
         ArgCmd("error","Decode Transactionerror"),
         
         ArgCmd("transaction","Send transaction"),
+        ArgCmd("receipt","Get transaction receipt"),
 
         ArgParam("<params>","..."),
 
@@ -348,31 +350,54 @@ object AppEvm extends {
           })
 
       case "transaction" => 
-        if(config.params.size < 2) {
-          Console.err.println("transaction: <contract> <value> [data]")
+        if(config.params.isEmpty) {
+          Console.err.println("transaction: [to] <value> [data]")
           sys.exit(1)
         }
 
-        val to = config.params(0)
-        val value = config.params(1)
+        val sk = resolveFrom(config.from).get
+        val fromAddr = Credentials.create(sk).getAddress()
+
+        // "0xabc... 2 eth hello" keeps the recipient. "2 eth hello" sends to the signer.
+        val (to, value, text) = if(isAddress(config.params.head)) {
+          if(config.params.size < 2) {
+            Console.err.println("transaction: <to> <value> [data]")
+            sys.exit(1)
+          }
+          (config.params(0), config.params(1), config.params.lift(2))
+        } else {
+          (fromAddr, config.params(0), config.params.lift(1))
+        }
+
         // calldata as UTF-8 text, hex-encoded so Etherscan can render it as text
-        val data = config.params.drop(2).headOption match {
-          case Some(d) =>
-            Some(Util.hex(d.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
-          case None =>
-            None
+        val data = text.map(d => Util.hex(d.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+        val gasLimit = data match {
+          case Some(hex) if config.gasLimit <= 21000L =>
+            Eth.estimateGas(fromAddr, to, hex).map(_.toLong).getOrElse(intrinsicGas(hex)).max(21000L)
+          case _ =>
+            config.gasLimit
         }
 
         Eth.transaction(
-          sk = resolveFrom(config.from).get,  // treat as private key
+          sk = sk,
           to = to,
           value = value,
           gasPrice = config.gasFee,
           gasTip = config.gasTip,
-          gasLimit = config.gasLimit,          
+          gasLimit = gasLimit,
           data = data,
           chainId = resolveChain(config.chain).get
         )
+
+      case "receipt" => 
+        if(config.params.size < 1) {
+          Console.err.println("receipt: <txHash>")
+          sys.exit(1)
+        }
+
+        val txHash = config.params(0)
+
+        Eth.receipt(txHash)
     }
     
     Console.println(result(r,config.format))
@@ -387,10 +412,40 @@ object AppEvm extends {
     
   }
 
+  def isAddress(s:String):Boolean = {
+    val a = s.trim
+    a.length == 42 && a.startsWith("0x") && a.drop(2).matches("(?i)[0-9a-f]{40}")
+  }
+
+  def isRawKey(s:String):Boolean = {
+    val sk = s.trim
+    ((sk.startsWith("0x") && sk.length == 66) || sk.length == 64) &&
+      sk.stripPrefix("0x").matches("(?i)[0-9a-f]{64}")
+  }
+
+  def normalizeKey(raw:String):Try[String] = {
+    val sk = raw.trim
+    val hex = if(sk.startsWith("0x") || sk.startsWith("0X")) sk else "0x" + sk
+    if(isRawKey(hex)) Success(hex) else Failure(new IllegalArgumentException(s"Invalid private key"))
+  }
+
+  // 21000 plus 4 per zero byte and 16 per non-zero byte.
+  def intrinsicGas(dataHex:String):Long = {
+    val bytes = dataHex.stripPrefix("0x").grouped(2).map(Integer.parseInt(_, 16)).toSeq
+    21000L + bytes.count(_ == 0) * 4 + bytes.count(_ != 0) * 16
+  }
+
   def resolveFrom(from:String):Try[String] = {
-    from.split("://").toList match {
-       case "sk" :: sk :: Nil if sk.length == 64 + 2 => Success(sk)
-       case "sk" :: sk :: Nil => Failure(new IllegalArgumentException(s"Invalid private key: ${sk}"))
+    from.split("://", 2).toList match {
+       case "sk" :: sk :: Nil if isRawKey(sk) => normalizeKey(sk)
+       case "sk" :: name :: Nil =>
+         sys.env.get(name).map(_.trim).filter(_.nonEmpty) match {
+           case Some(v) => normalizeKey(v).recoverWith { case _ =>
+             Failure(new IllegalArgumentException(s"Invalid private key in ${name}"))
+           }
+           case None =>
+             Failure(new IllegalArgumentException(s"Private key env var not set: ${name}"))
+         }
        case "addr" :: addr :: Nil if addr.length == 42 => Success(addr)
        case "addr" :: addr :: Nil => Failure(new IllegalArgumentException(s"Invalid address: ${addr}"))
        case a :: Nil if(a.startsWith("0x")) && a.length == 42 => Success(a)

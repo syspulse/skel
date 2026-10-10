@@ -310,55 +310,65 @@ object Eth {
       gasNew
   }
 
+  // "10" and "100000000" are wei. "10.5 wei", "2 gwei", "0.005 eth" name the unit.
+  // A fractional wei amount rounds to the nearest wei.
+  private val Amount = """^([+-]?(?:\d+(?:\.\d+)?|\.\d+))([a-z]+)?$""".r
+
+  def amountToWei(amount:String, unit:Convert.Unit):BigInt =
+    BigInt(Convert.toWei(amount, unit).setScale(0, java.math.RoundingMode.HALF_UP).toBigInteger)
+
+  def unitToWei(amount:String, unit:String):Try[BigInt] = unit match {
+    case "eth" | "ether" =>
+      Success(amountToWei(amount, Convert.Unit.ETHER))
+    case u =>
+      Try(Convert.Unit.fromString(u)).map(unit => amountToWei(amount, unit))
+  }
+
   def strToWei(v:String)(implicit web3:Web3jTrace):Try[BigInt] = {
     v.trim.toLowerCase.split("\\s+").toList match {
       case "" :: Nil | "0" :: Nil =>
         Success(0)
-        
+
       case ("current" | "market") :: Nil =>
-        getGasPrice()(web3) match {
-          case Success(v) => Success(v)
-          case f => f
+        getGasPrice()(web3)
+
+      case percentage :: Nil if percentage.endsWith("%") =>
+        getGasPrice()(web3).map { price =>
+          BigDecimal.valueOf(percentageToWei(price, percentage)).toBigInt
         }
-      // percentage based from current
-      case percentage :: Nil if(percentage.trim.endsWith("%"))=> 
-        getGasPrice()(web3) match {
-          case Success(v) => 
-            val gasNew = percentageToWei(v,percentage)
-            Success(BigDecimal.valueOf(gasNew).toBigInt)
-          case f => f
-        }
-      case v :: "eth" :: _ => 
-        Success(Convert.toWei(v,Convert.Unit.ETHER).toBigInteger)
-      case v :: unit :: _ => 
-        val u = org.web3j.utils.Convert.Unit.fromString(unit)
-        Success(Convert.toWei(v,u).toBigInteger)
-      case v :: Nil =>
-        Success(Convert.toWei(v,Convert.Unit.WEI).toBigInteger)
+
+      case amount :: unit :: _ =>
+        unitToWei(amount, unit)
+
+      case Amount(amount, null) :: Nil =>
+        Success(amountToWei(amount, Convert.Unit.WEI))
+
+      case Amount(amount, unit) :: Nil =>
+        unitToWei(amount, unit)
+
       case _ =>
-        Success(Convert.toWei(v,Convert.Unit.WEI).toBigInteger)
+        Failure(new IllegalArgumentException(s"invalid amount: ${v}"))
     }
   }
 
-  // ATTENTION !!!
-  // gas is in GWEI 
-  // value is in ETHER   
+  // Fee and tip use the same units as value: wei when omitted, otherwise wei/gwei/eth.
+  def strGasToWei(v:String)(implicit web3:Web3jTrace):Try[BigInt] = strToWei(v)
+
   // 11155111 - Sepolia
   def signTx(sk:String, to:String, value:String, nonce:Long = 0, 
-             gasPrice:String = "20.0", gasTip:String = "5.0", gasLimit:Long = 21000,
+             gasPrice:String = "20 gwei", gasTip:String = "5 gwei", gasLimit:Long = 21000,
              data:Option[String] = None,
              chainId:Long = 11155111)(implicit web3:Web3jTrace):Try[String] = 
     for {
       nonceTx <- if(nonce == -1 ) getNonce(Credentials.create(sk).getAddress()) else Success(nonce)
       value <- strToWei(value)
-      gasPrice <- strToWei(gasPrice)
-      gasTip <- strToWei(gasTip)  
+      gas <- resolveGas(gasPrice, gasTip)
       hash <- signTransaction(sk,
              to, 
              value,
              nonceTx, 
-             gasPrice, 
-             gasTip,
+             gas._1, 
+             gas._2,
              gasLimit,
              data,
              chainId)
@@ -401,7 +411,7 @@ object Eth {
   }
 
   def transaction(sk:String, to:String, value:String, 
-             gasPrice:String = "20.0", gasTip:String = "5.0", gasLimit:Long = 21000,
+             gasPrice:String = "20 gwei", gasTip:String = "5 gwei", gasLimit:Long = 21000,
              data:Option[String] = None, nonce:Long = -1,
              chainId:Long = 11155111)(implicit web3:Web3jTrace):Try[TransactionReceipt] = {
     
@@ -410,16 +420,15 @@ object Eth {
     for {
       nonceTx <- if(nonce == -1 ) getNonce(cred.getAddress()) else Success(nonce)
       valueWei <- strToWei(value)
-      gasPriceWei <- strToWei(gasPrice)
-      gasTipWei <- strToWei(gasTip)
+      gas <- resolveGas(gasPrice, gasTip)
       sig <- {
-        log.info(s"signTransaction: ${sk}, ${to}, ${valueWei}, ${nonceTx}, ${gasPriceWei}, ${gasTipWei}, ${gasLimit}, ${data}, ${chainId}")
+        log.info(s"signTransaction: ${sk}, ${to}, ${valueWei}, ${nonceTx}, ${gas._1}, ${gas._2}, ${gasLimit}, ${data}, ${chainId}")
         signTransaction(sk,
              to, 
              valueWei,
              nonceTx, 
-             gasPriceWei, 
-             gasTipWei,
+             gas._1, 
+             gas._2,
              gasLimit,
              data,
              chainId)
@@ -430,9 +439,6 @@ object Eth {
 
   // Raw transaction (Blocking until hash is returned !)
   def transaction(sig:String)(implicit web3:Web3jTrace):Try[TransactionReceipt] = {
-    // val ver = web3.web3ClientVersion().send()
-    // val id = web3.netVersion().send().getNetVersion()
-    // log.info(s"web3: ${ver.getWeb3ClientVersion()}/${id}")    
         
     for {
       r <- Success(web3.ethSendRawTransaction(sig).send())
@@ -445,7 +451,7 @@ object Eth {
           throw new Exception(r.getError().getMessage())
         } 
         
-        log.info(s"txHash: ${txHash}")
+        log.info(s"Tx(${sig}): txHash = ${txHash}")
         Success(txHash)
       }
       
@@ -457,7 +463,7 @@ object Eth {
         )
         
         val txReceipt:TransactionReceipt = receiptProcessor.waitForTransactionReceipt(txHash)
-        log.info(s"txReceipt: ${txReceipt}")
+        log.debug(s"Tx(${txHash}): receipt = ${txReceipt}")
         
         if(txReceipt.getStatus() != "0x1") {
           new Exception(s"${txHash}: failed with status=${txReceipt.getStatus()}")
@@ -484,6 +490,23 @@ object Eth {
         Success(txHash)
       }      
     } yield txHash
+  }
+
+  def receipt(txHash:String)(implicit web3:Web3jTrace):Try[TransactionReceipt] = Try {
+    val response = web3.ethGetTransactionReceipt(txHash).send()
+    if(response.hasError())
+      throw new Exception(s"${txHash}: ${response.getError().getMessage()}")
+
+    val found = response.getTransactionReceipt()
+    val txReceipt = if(found.isPresent()) found.get() else {
+      val pending = Try(web3.ethGetTransactionByHash(txHash).send().getTransaction().isPresent()).getOrElse(false)
+      if(pending)
+        throw new Exception(s"${txHash}: pending, receipt not available")
+      else
+        throw new Exception(s"${txHash}: receipt not found")
+    }
+    log.info(s"txReceipt: ${txReceipt}")
+    txReceipt
   }
 
   // -----------------------------------------------------------------------------
@@ -555,6 +578,78 @@ object Eth {
     getGasPrice()(Eth.web3(rpcUri))
   }
 
+  // Base fee of the block Anvil is about to mine. A max fee below this is left in the pool
+  // while eth_sendRawTransaction still mines an empty block.
+  def getBlockBaseFee(tag:DefaultBlockParameter)(implicit web3:Web3jTrace):Option[BigInt] =
+    Try {
+      val block = web3.ethGetBlockByNumber(tag, false).send().getBlock()
+      if(block == null || block.getBaseFeePerGasRaw() == null) None
+      else Some(BigInt(block.getBaseFeePerGas()))
+    }.getOrElse(None)
+
+  def maxPriorityFee()(implicit web3:Web3jTrace):Try[BigInt] = Try {
+    val r = web3.ethMaxPriorityFeePerGas().send()
+    if(r.hasError()) throw new Exception(r.getError().getMessage())
+    BigInt(r.getMaxPriorityFeePerGas())
+  }
+
+  // A direct fee or tip is decoded to wei with no RPC. "market"/"current", "base", and "%"
+  // are the only forms that read the node: market uses eth_gasPrice / eth_maxPriorityFeePerGas,
+  // base uses the pending block base fee, and % is a fraction of eth_gasPrice.
+  def resolveGas(gasPrice:String, gasTip:String)(implicit web3:Web3jTrace):Try[(BigInt,BigInt)] = {
+    def kind(v:String): String = v.trim.toLowerCase match {
+      case "market" | "current" => "market"
+      case "base" => "base"
+      case s if s.endsWith("%") => "%"
+      case _ => "wei"
+    }
+
+    if(kind(gasPrice) == "wei" && kind(gasTip) == "wei") {
+      for {
+        fee <- strGasToWei(gasPrice)
+        tip <- strGasToWei(gasTip)
+      } yield {
+        log.info(s"gas maxFeePerGas=${fee} maxPriorityFeePerGas=${tip} (fee='${gasPrice}', tip='${gasTip}')")
+        (fee, tip)
+      }
+    } else {
+      val base = getBlockBaseFee(DefaultBlockParameterName.PENDING)
+        .orElse(getBlockBaseFee(DefaultBlockParameterName.LATEST))
+        .getOrElse(BigInt(0))
+
+      for {
+        tip0 <- kind(gasTip) match {
+          case "market" => maxPriorityFee().recover { case _ => BigInt("1000000000") }
+          case "base" => Success(base)
+          case _ => strGasToWei(gasTip)
+        }
+        fee0 <- kind(gasPrice) match {
+          case "market" => getGasPrice().map(_.max(base * 2 + tip0)).recover { case _ => base * 2 + tip0 }
+          case "base" => Success(base)
+          case _ => strGasToWei(gasPrice)
+        }
+      } yield {
+        val fee = fee0.max(base + tip0)
+        val room = (fee - base).max(BigInt(0))
+        val tip = if(tip0 > room) room else tip0
+        log.info(s"gas baseFee=${base} maxFeePerGas=${fee} maxPriorityFeePerGas=${tip} (fee='${gasPrice}', tip='${gasTip}')")
+        (fee, tip)
+      }
+    }
+  }
+
+  def getBaseFee(gasPrice:BigInt, gasTip:BigInt)(implicit web3:Web3jTrace):BigInt = {
+    val base = getBlockBaseFee(DefaultBlockParameterName.PENDING)
+      .orElse(getBlockBaseFee(DefaultBlockParameterName.LATEST))
+      .getOrElse(BigInt(0))
+    val need = base + gasTip
+    if(gasPrice >= need) gasPrice
+    else {
+      log.info(s"raise maxFeePerGas ${gasPrice} -> ${need} to cover baseFee ${base}")
+      need
+    }
+  }
+
   def getGasPrice()(implicit web3:Web3jTrace):Try[BigInt] = {     
     // val ver = web3.web3ClientVersion().send()
     // val id = web3.netVersion().send().getNetVersion();
@@ -568,7 +663,7 @@ object Eth {
 
     r.hasError() match {
       case false => 
-        Success(r.getGasPrice().longValue())
+        Success(BigInt(r.getGasPrice()))
       case true =>
         Failure(new Exception(r.getResult()))
     }
