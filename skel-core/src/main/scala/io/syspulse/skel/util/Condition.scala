@@ -18,6 +18,7 @@ import scala.util.{Try,Success,Failure}
  *    < 25         -> |v| < 25 (absolute value handling)
  *    >= 35        -> |v| >= 35 (absolute value handling)
  *    <= 50        -> |v| <= 50 (absolute value handling)
+ *    < 0 / <= 0   -> v < 0 / v <= 0 (signed; |v| < 0 is never true)
  * 
  * 3. EXPLICIT SIGN HANDLING (no absolute value):
  *    > +10        -> v > 10 (exact value, no absolute handling)
@@ -637,13 +638,6 @@ object Op {
       case _ => (0, remaining)
     }
 
-    // is absolute value ?
-    val abs = value.take(1) match {
-      case "-" => false
-      case "+" => false
-      case _ => true
-    }
-
     val v = 
       if(perc)
         // percentage is supported
@@ -655,6 +649,17 @@ object Op {
       else
         // use decimal to convert to integer
         BigDecimal(value) * BigDecimal(10).pow(dec)
+
+    // is absolute value ?
+    // "<0" / "<= 0" (and once/min variants) compare the signed value: |v| < 0 is never true
+    val abs = value.take(1) match {
+      case "-" => false
+      case "+" => false
+      case _ => opExpr match {
+        case "<" | "<=" | "<<" | "<<=" | "<<<" | "<<<=" if !perc && v == 0 => false
+        case _ => true
+      }
+    }
     
     val op = opExpr match {
       case "=" => OpEq(v,perc,delta,abs)

@@ -201,6 +201,25 @@ class ConditionSpec extends AnyWordSpec with Matchers {
       // v0=-15, v=25: |25| < 20 = false
       d2.set(25) should === (false)
     }
+
+    "handle <0 and <= 0 for negative values" in {
+      val d = new ConditionDouble(100, "<0")
+      d.set(-1) should === (true)
+      d.set(-0.5) should === (true)
+      d.set(0) should === (false)
+      d.set(1) should === (false)
+
+      val d2 = new ConditionDouble(100, "<= 0")
+      d2.set(-10) should === (true)
+      d2.set(-0.01) should === (true)
+      d2.set(0) should === (true)
+      d2.set(1) should === (false)
+
+      val d3 = new ConditionLong(10, "< 0")
+      d3.set(-3L) should === (true)
+      d3.set(0L) should === (false)
+      d3.set(3L) should === (false)
+    }
     
     "handle explicit sign expressions" in {
       val d = new ConditionDouble(100, " > +10")
@@ -1358,6 +1377,30 @@ class OpSpec extends AnyWordSpec with Matchers {
       op.eval(BigDecimal(100), BigDecimal(0)) shouldBe false   // 0 > 0 is false
       op.eval(BigDecimal(100), BigDecimal(0.1)) shouldBe true  // 0.1 > 0
       op.eval(BigDecimal(100), BigDecimal(-0.1)) shouldBe true // |-0.1| = 0.1 > 0
+    }
+
+    "should handle <0 for negative values" in {
+      val op = Op.compile("<0")
+      op shouldBe a[OpLess]
+      op.asInstanceOf[OpLess].expr shouldBe BigDecimal(0)
+      op.asInstanceOf[OpLess].abs shouldBe false
+
+      op.eval(BigDecimal(100), BigDecimal(-1)) shouldBe true    // -1 < 0
+      op.eval(BigDecimal(100), BigDecimal(-0.1)) shouldBe true  // -0.1 < 0
+      op.eval(BigDecimal(100), BigDecimal(0)) shouldBe false    // 0 < 0 is false
+      op.eval(BigDecimal(100), BigDecimal(1)) shouldBe false    // 1 < 0 is false
+    }
+
+    "should handle <= 0 for negative values" in {
+      val op = Op.compile("<= 0")
+      op shouldBe a[OpLessEq]
+      op.asInstanceOf[OpLessEq].expr shouldBe BigDecimal(0)
+      op.asInstanceOf[OpLessEq].abs shouldBe false
+
+      op.eval(BigDecimal(100), BigDecimal(-5)) shouldBe true    // -5 <= 0
+      op.eval(BigDecimal(100), BigDecimal(-0.01)) shouldBe true // -0.01 <= 0
+      op.eval(BigDecimal(100), BigDecimal(0)) shouldBe true     // 0 <= 0
+      op.eval(BigDecimal(100), BigDecimal(0.01)) shouldBe false // 0.01 <= 0 is false
     }
     
   }
