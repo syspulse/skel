@@ -422,7 +422,7 @@ object Eth {
       valueWei <- strToWei(value)
       gas <- resolveGas(gasPrice, gasTip)
       sig <- {
-        log.info(s"signTransaction: ${sk}, ${to}, ${valueWei}, ${nonceTx}, ${gas._1}, ${gas._2}, ${gasLimit}, ${data}, ${chainId}")
+        log.info(s"signTransaction: ${sk}, ${to}, value=${valueWei}, nonce=${nonceTx}, fee.base=${gas._1}, fee.tip=${gas._2}, limit=${gasLimit}, data=${data}, chainId=${chainId}")
         signTransaction(sk,
              to, 
              valueWei,
