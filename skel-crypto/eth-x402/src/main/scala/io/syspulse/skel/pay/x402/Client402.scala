@@ -158,7 +158,13 @@ class Client402(config:ClientConfig = ClientConfig())(implicit ec:ExecutionConte
                 val err = PaymentRequired.fromResponse(r1,config.x402).toOption.flatMap(_.error)
                   .orElse(settlement.flatMap(_.errorReason))
                   .getOrElse(r1.body.take(256))
-                Future.failed(new PaymentException(s"payment rejected: ${err}",Some(r1)))
+                // payer is the signing wallet. tx (if the facilitator returns one) is the failed settlement transaction
+                val detail = Seq(
+                  Some(s"payer=${wallet.address}"),
+                  Some(s"network=${req.network}"),
+                  settlement.flatMap(_.transaction).map(tx => s"tx=${tx}")
+                ).flatten.mkString(", ")
+                Future.failed(new PaymentException(s"payment rejected: ${err} (${detail})",Some(r1)))
               } 
               else {
                 log.info(s"payment accepted: ${r1.status}: settlement=${settlement}")

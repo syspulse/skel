@@ -115,6 +115,10 @@ export X402_SK=0x<printed private key>
 
 # 4. pay (price is exactly 0.01, so --max must be >= 0.01)
 ./run-402.sh get https://x402.vercel.app/protected --from=sk://X402_SK --max=0.01
+
+# 5. pay with pay command:
+./run-402.sh pay https://x402.vercel.app/protected 0.01 --from=sk://X402_SK
+
 ```
 
 On success: `paid: 0.01 (10000 atomic) eip155:84532 -> 0x2096...: tx=0x...`. Check the transaction on
