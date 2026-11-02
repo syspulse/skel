@@ -84,15 +84,13 @@ object HTTP extends Actorable {
     }
   }
 
-  private def req0(
+  // Builds Akka HttpRequest (shared by req0 and reqFull)
+  private def buildRequest(
     url: String,
     meth: HttpMethod,
     body: Option[String],
     headers0: Seq[(String, String)],
-    timeout: Long,
-    followRedirects: Boolean,
-    redirectsLeft: Int,
-  ): Future[String] = {
+  ): HttpRequest = {
     // ATTENTION:
     // Whoever created this stupidity with Content-Type is a fucking retarted moron.
     // 
@@ -134,6 +132,20 @@ object HTTP extends Actorable {
       headers = headers,      
       entity = entity,
     )
+
+    req
+  }
+
+  private def req0(
+    url: String,
+    meth: HttpMethod,
+    body: Option[String],
+    headers0: Seq[(String, String)],
+    timeout: Long,
+    followRedirects: Boolean,
+    redirectsLeft: Int,
+  ): Future[String] = {
+    val req = buildRequest(url, meth, body, headers0)
 
     val f = Http()(as)
       .singleRequest(req)
@@ -203,6 +215,51 @@ object HTTP extends Actorable {
       redirectsLeft = if (maxRedirects < 0) 0 else maxRedirects,
     )
   }
+
+
+  // Full response (status + headers + body). Does NOT fail on non-2xx statuses and does not follow redirects.
+  // Needed by protocols (e.g. x402) which must inspect HTTP 402 status and response headers.
+  case class Resp(status: Int, headers: Seq[(String, String)], body: String) {
+    def header(name: String): Option[String] = headers.find { case (k, _) => k.equalsIgnoreCase(name) }.map(_._2)
+    def isSuccess: Boolean = status >= 200 && status < 300
+  }
+
+  def reqFull(
+    url: String,
+    meth: HttpMethod,
+    body: Option[String] = None,
+    headers0: Seq[(String, String)] = Seq.empty,
+    timeout: Long = 0,
+  ): Future[Resp] = {
+    val req = buildRequest(url, meth, body, headers0)
+
+    val f = Http()(as)
+      .singleRequest(req)
+      .flatMap { res =>
+        val bodyF: Future[String] =
+          if (timeout <= 0) {
+            res.entity.dataBytes
+              .runFold(ByteString.empty)(_ ++ _)(mat)
+              .map(_.utf8String)(ec)
+          } else {
+            res.entity
+              .toStrict(timeout.millis)
+              .map(_.data.utf8String)(ec)
+          }
+
+        bodyF.map { b =>
+          Resp(res.status.intValue(), res.headers.map(h => (h.name(), h.value())), b)
+        }(ec)
+      }(ec)
+
+    if(timeout <= 0) f else withTimeout(f, timeout)
+  }
+
+  def getFull(url: String, headers: Seq[(String, String)] = Seq.empty, timeout: Long = 0): Future[Resp] =
+    reqFull(url, HttpMethods.GET, None, headers, timeout)
+
+  def postFull(url: String, body: Option[String] = None, headers: Seq[(String, String)] = Seq.empty, timeout: Long = 0): Future[Resp] =
+    reqFull(url, HttpMethods.POST, body, headers, timeout)
 
   def get(url: String, body: Option[String] = None, headers: Seq[(String, String)] = Seq.empty, timeout: Long = 0): Future[String] = {
     req(url, HttpMethods.GET, body, headers, timeout)

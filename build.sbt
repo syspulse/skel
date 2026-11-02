@@ -406,6 +406,7 @@ lazy val root = (project in file("."))
             blockchain_label,
             eth_core,
             eth_protocols,
+            eth_x402,
             skel_dns,
             ai_core,
             ai_agent,
@@ -822,6 +823,22 @@ lazy val eth_protocols = (project in file("skel-crypto/eth-protocols"))
           libOsLib,
           libUpickleLib,
         ),      
+    )
+
+lazy val eth_x402 = (project in file("skel-crypto/eth-x402"))
+  .dependsOn(skel_core,skel_crypto,eth_core)
+  //.disablePlugins(sbtassembly.AssemblyPlugin)
+  .settings (
+      sharedConfig,
+      sharedConfigAssemblyTeku,
+      name := "eth-x402",
+      libraryDependencies ++= Seq() ++
+        libTest ++ libWeb3j ++ Seq(
+          libOsLib,
+          libUpickleLib,
+        ),
+      // this is important option to support latest log4j2 
+      assembly / packageOptions += sbt.Package.ManifestAttributes("Multi-Release" -> "true")
     )
 
 lazy val skel_flow = (project in file("skel-flow"))

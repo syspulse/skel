@@ -163,7 +163,7 @@ object Blockchain {
       case ("holesky" | "ethereum_holesky")  :: Nil => Some(ETHEREUM_HOLESKY)
       case ("amoy" | "polygon_amoy")  :: Nil => Some(POLYGON_AMOY)
       case "avalanche_testnet" :: Nil => Some(AVALANCHE_FUJU)
-      case "base_testnet" :: Nil => Some(BASE_SEPOLIA)
+      case ("base_testnet" | "base_sepolia") :: Nil => Some(BASE_SEPOLIA)
 
       case network :: id :: _ => Some(new Blockchain(network,Some(id)))
 
