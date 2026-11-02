@@ -39,7 +39,7 @@ class AgentJail(val uri:OpenAiURI,implicit val extClient:ExtClient) extends Agen
   def getName(): String = "jail-agent"
 
   override def getModel() = 
-    uri.model.getOrElse(ModelId.gpt_4o_mini)    
+    uri.model.getOrElse("gpt-5.2")    
   
   def getInstructions(): String = 
     """You are a generic Jail (Firewall) Agent. You know everything about Cryptocurrency Tokens, Ethereum Smart Contracts, Blockchain AI Agents in relation to their trust and security.

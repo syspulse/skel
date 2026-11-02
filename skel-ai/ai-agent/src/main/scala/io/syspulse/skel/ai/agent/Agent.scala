@@ -58,7 +58,7 @@ trait Agent extends PollingHelper {
   
   def getName(): String
 
-  def getModel(): String = ModelId.gpt_4o
+  def getModel(): String = "gpt-5.2"
 
   def getInstructions(): String
   

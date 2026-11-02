@@ -23,7 +23,7 @@ class AgentTest(val uri:OpenAiURI) extends AgentModelResponse {
 
   def getName(): String = "test-agent"
 
-  override def getModel() = uri.model.getOrElse(ModelId.gpt_4o_mini)    
+  override def getModel() = uri.model.getOrElse("gpt-5.2")
   
   def getInstructions(): String = 
     """You are an agent who know prices of tokens. Use the provided functions to retrieve data from the system.

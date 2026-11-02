@@ -129,7 +129,7 @@ class ExplainStoreDirSpec extends AnyWordSpec with Matchers with BeforeAndAfterE
 
     "persist and reload a script with quotes in opts field" in {
       val src  = """Explain: "${input}" in detail"""
-      val opts = """openai://gpt-4o"""
+      val opts = """openai://gpt-5.2"""
       val rule = Explain(oid = None, rid = "QuoteOptsRule", scripts = Seq(ExplainScript("ai", src, Some(opts))))
       Await.result(store.+(rule), timeout)
 

@@ -12,7 +12,7 @@ openai://<api_key>@<model>
 */
 object OpenAiURI {
   val ID = "openai"
-  val DEFAULT_MODEL = "gpt-4o-mini"
+  val DEFAULT_MODEL = "gpt-5.2"
   val DEFAULT_TEMPERATURE = 0.7
   val DEFAULT_TOP_P = 1.0
   val ENV_KEY_NAME = "OPENAI_API_KEY"

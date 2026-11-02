@@ -34,7 +34,7 @@ class AgentEvm(val uri:OpenAiURI,implicit val extClient:ExtClient) extends Agent
   def getName(): String = "evm-agent"
 
   override def getModel() = 
-    uri.model.getOrElse(ModelId.gpt_4o_mini)
+    uri.model.getOrElse("gpt-5.2")
     //ModelId.gpt_3_5_turbo
   
   def getInstructions(): String = 

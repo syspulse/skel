@@ -16,42 +16,42 @@ class OpenAiURISpec extends AnyWordSpec with Matchers {
     "parse 'openai://'" in {
       val u = OpenAiURI("openai://")
       u.apiKey should === ("")
-      u.model should === (Some("gpt-4o-mini"))
+      u.model should === (Some("gpt-5.2"))
       u.ops should === (Map())
     }
 
-    "parse 'openai://gpt-4o-mini'" in {
-      val u = OpenAiURI("openai://gpt-4o-mini")
+    "parse 'openai://gpt-5.2'" in {
+      val u = OpenAiURI("openai://gpt-5.2")
       u.apiKey should === ("")
-      u.model should === (Some("gpt-4o-mini"))
+      u.model should === (Some("gpt-5.2"))
       u.ops should === (Map())
     }
 
-    "parse 'openai://gpt-4o-mini?apiKey=xxx'" in {
-      val u = OpenAiURI("openai://gpt-4o-mini?apiKey=xxx")
+    "parse 'openai://gpt-5.2?apiKey=xxx'" in {
+      val u = OpenAiURI("openai://gpt-5.2?apiKey=xxx")
       u.apiKey should === ("xxx")
-      u.model should === (Some("gpt-4o-mini"))
+      u.model should === (Some("gpt-5.2"))
       u.ops should === (Map("apiKey" -> "xxx"))
     }
 
-    "parse 'openai://API_KEY@gpt-4o-mini'" in {
-      val u = OpenAiURI("openai://API_KEY@gpt-4o-mini")
+    "parse 'openai://API_KEY@gpt-5.2'" in {
+      val u = OpenAiURI("openai://API_KEY@gpt-5.2")
       u.apiKey should === ("API_KEY")
-      u.model should === (Some("gpt-4o-mini"))
+      u.model should === (Some("gpt-5.2"))
       u.ops should === (Map())
     }
 
-    "parse 'openai://gpt-4o-mini?vdb=VDB-1'" in {
-      val u = OpenAiURI("openai://gpt-4o-mini?vdb=VDB-1")
+    "parse 'openai://gpt-5.2?vdb=VDB-1'" in {
+      val u = OpenAiURI("openai://gpt-5.2?vdb=VDB-1")
       u.apiKey should === ("")
-      u.model should === (Some("gpt-4o-mini"))
+      u.model should === (Some("gpt-5.2"))
       u.vdb should === (Some("VDB-1"))
     }
 
-    "parse 'openai://gpt-4o?aid=${AID_1}'" in {
-      val u = OpenAiURI("openai://gpt-4o?aid=${AID_1}")
+    "parse 'openai://gpt-5.2?aid=${AID_1}'" in {
+      val u = OpenAiURI("openai://gpt-5.2?aid=${AID_1}")
       u.apiKey should === ("")
-      u.model should === (Some("gpt-4o"))
+      u.model should === (Some("gpt-5.2"))
       u.aid should === (Some(""))
     }
  

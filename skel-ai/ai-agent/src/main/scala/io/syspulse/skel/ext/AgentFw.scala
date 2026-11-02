@@ -43,7 +43,7 @@ class AgentFw(val uri:OpenAiURI,val conf:AgentFwConfig,implicit val extClient:Ex
   def getName(): String = "fw-agent"
 
   override def getModel() = 
-    uri.model.getOrElse(ModelId.gpt_4o_mini)    
+    uri.model.getOrElse("gpt-5.2")    
   
   def getInstructions(): String = conf.instructions
 

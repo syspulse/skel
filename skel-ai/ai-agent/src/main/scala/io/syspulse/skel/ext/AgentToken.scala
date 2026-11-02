@@ -38,7 +38,7 @@ class AgentToken(val uri:OpenAiURI,implicit val extClient:ExtClient) extends Age
   def getName(): String = "token-agent"
 
   override def getModel() = 
-    uri.model.getOrElse(ModelId.gpt_4o_mini)
+    uri.model.getOrElse("gpt-5.2")
     //ModelId.gpt_3_5_turbo
   
   def getInstructions(): String = 

@@ -8,7 +8,7 @@ import io.syspulse.skel.ai.core.Providers
 
 object IkaURI {
   val ID = "ika"
-  val DEFAULT_MODEL = "openai/gpt-4o-mini"
+  val DEFAULT_MODEL = "openai/gpt-5.2"
   val DEFAULT_TEMPERATURE = 0.7
   val DEFAULT_TOP_P = 1.0 
   val DEF_APP_ID = "IKA_APP_ID"

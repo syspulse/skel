@@ -57,7 +57,7 @@ class AgentSec(val uri:OpenAiURI,implicit val extClient:ExtClient) extends Agent
   def getName(): String = "sec-agent"
 
   override def getModel() = 
-    uri.model.getOrElse(ModelId.gpt_4o_mini)    
+    uri.model.getOrElse("gpt-5.2")    
   
   def getInstructions(): String = 
     """You are Crypto Security expert bot. You know everything about Cryptocurrency Tokens, Ethereum Smart Contracts, Blockchain AI Agents in relation to their trust and security.

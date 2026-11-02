@@ -36,7 +36,7 @@ class AgentBlockchain(val uri:OpenAiURI) extends AgentAssistant {
   def getName(): String = "blockchain-agent"
 
   override def getModel() = 
-    uri.model.getOrElse(ModelId.gpt_4o_mini)
+    uri.model.getOrElse("gpt-5.2")
     //ModelId.gpt_3_5_turbo
   
   def getInstructions(): String = 

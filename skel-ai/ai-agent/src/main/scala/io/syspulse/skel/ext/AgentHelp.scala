@@ -28,7 +28,7 @@ class AgentHelp(val uri:OpenAiURI) extends AgentFile {
   def getName(): String = "help-agent"
 
   override def getModel() = 
-    uri.model.getOrElse(ModelId.gpt_4o)
+    uri.model.getOrElse("gpt-5.2")
     //ModelId.gpt_3_5_turbo
   
   def getInstructions(): String = 
