@@ -222,7 +222,7 @@ object FlowProcessorScript extends FlowProcessor[String]("script") {
 class FlowProcessorScriptRun(uri:String) extends FlowProcessorRun[String] {
   private val log = Logger(s"${this}")
 
-  override def toString: String = s"${this.getClass().getSimpleName()}(${script}})"
+  override def toString: String = s"${this.getClass().getSimpleName()}(${script})"
   
   // Extract script URI from "script://jq://,regexp://.*" format
   val scriptUri = uri.replaceFirst(s"^${FlowProcessorScript.name}://", "")
@@ -243,9 +243,9 @@ class FlowProcessorScriptRun(uri:String) extends FlowProcessorRun[String] {
       } else {
         script.exec("", input, Map.empty)(scriptEc)
           .map { result =>
-            Seq(result)
+            Seq(result.toString)
           }(scriptEc)
-          .recover { case e: Exception =>
+          .recover { case e: Exception => 
             log.error(s"Script processing failed for input: '${Util.trunc(input,50)}'", e)
             Seq(input) // Return original input on error
           }(scriptEc)

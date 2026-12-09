@@ -968,7 +968,8 @@ object Eth {
       try {
         val r = callFunction(addr,token,"balanceOf(address)(uint256)",Seq(addr),block=block)
         r.map(b => {
-          BigInt(b)
+          // empty string is balance not found
+          if(b.isEmpty) BigInt(0) else BigInt(b)
         })        
       } catch {
         case e:Exception =>           

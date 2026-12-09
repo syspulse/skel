@@ -309,8 +309,9 @@ object AppEvm extends {
           sys.exit(1)
         }        
         
-        val tokenAddr = config.params(0)
-        val userAddr = config.params(1)
+        val userAddr = config.params(0)
+        val tokenAddr = config.params(1)
+        
         val dec0 = config.params.drop(2).headOption.map(_.toInt)
         val block = config.block
 

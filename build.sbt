@@ -143,7 +143,7 @@ val sharedConfig = Seq(
       Resolver.mavenLocal,
       Opts.resolver.sonatypeSnapshots,
       Opts.resolver.sonatypeReleases,
-      "spray repo"         at "https://repo.spray.io/",
+      //"spray repo"         at "https://repo.spray.io/",
       "sonatype releases"  at "https://oss.sonatype.org/content/repositories/releases/",
       "sonatype snapshots" at "https://oss.sonatype.org/content/repositories/snapshots/",
       "typesafe repo"      at "https://repo.typesafe.com/typesafe/releases/",

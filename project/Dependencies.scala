@@ -5,6 +5,7 @@ object Dependencies {
     // lazy val scala = "2.13.13"
     // lazy val scala = "2.13.15"
     lazy val scala = "2.13.16"
+    //lazy val scala = "2.13.18"
 
     // Versions
     lazy val versionScalaLogging = "3.9.2"
@@ -12,7 +13,7 @@ object Dependencies {
     lazy val alpakkaVersion = "3.0.4"  
     lazy val akkaHttpVersion = "10.2.9" //"10.2.4"
     lazy val akkaKafkaVersion = "2.0.3"
-    lazy val kafkaAvroSerVersion = "5.4.1"
+    lazy val kafkaAvroSerVersion = "5.4.11"
     
     // 3.12.0 - Postgres JAsync does not support Postgres 14 
     lazy val quillVersion = "3.19.0" //"4.8.0" //"3.12.0" //"3.5.2" //"3.6.0"
@@ -201,10 +202,10 @@ object Dependencies {
       ExclusionRule("org.bouncycastle", "bcprov-jdk15on")      
     )
     // Refactored: https://github.com/syspulse/eth-abi
-    val libEthAbi =           "com.github.lbqds"                %% "ethabi"             % "0.4.1" 
+    val libEthAbi =           "com.github.lbqds"                %% "ethabi"             % "0.5.1" 
     
     //val libOssLabzEvmAbi =    "net.osslabz"                     % "evm-abi-decoder"     % "0.1.0" exclude("org.bouncycastle", "bcprov-jdk15on")
-    val libOssLabzEvmAbi =    "net.osslabz"                     % "evm-abi-decoder"     % "0.1.2" excludeAll(
+    val libOssLabzEvmAbi =    "net.osslabz"                     % "evm-abi-decoder"     % "0.1.2.13" excludeAll(
       ExclusionRule("org.bouncycastle", "bcprov-jdk15on"),
       ExclusionRule("com.fasterxml.jackson.core"),
     )
