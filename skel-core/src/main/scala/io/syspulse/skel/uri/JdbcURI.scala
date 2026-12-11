@@ -1,5 +1,7 @@
 package io.syspulse.skel.uri
 
+import io.syspulse.skel.util.Util
+
 /* 
 
 If host is specified, it must contain Database !
@@ -29,10 +31,26 @@ jdbc:postgres:async//db1
 case class JdbcURI(uri:String) {
   val PREFIX = "jdbc://"
 
-  private val (rdbType:String,(ruser:Option[String],rpass:Option[String]),(rhost:String,rport:Int),rdb:Option[String],rdbConfig:Option[String],rasync:Boolean) = 
-    parse(uri)
+  override def toString:String = 
+    s"JdbcURI(host=${host},port=${port},dbType=${dbType},db=${db},schema=${schema},dbConfig=${dbConfig},user=${user},pass=${pass.map(Util.trunc(_,6))},async=${async},params=${params})"
 
-  def dbType:String = rdbType     
+  // Parse URI and extract query parameters
+  private val (baseUri, params) = uri.split("\\?", 2) match {
+    case Array(base, query) =>
+      val params = query.split("&").map { param =>
+        param.split("=", 2) match {
+          case Array(key, value) => (key, value)
+          case Array(key) => (key, "")
+        }
+      }.toMap
+      (base, params)
+    case Array(base) => (base, Map.empty[String, String])
+  }
+
+  private val (rdbType:String,(ruser:Option[String],rpass:Option[String]),(rhost:String,rport:Int),rdb:Option[String],rdbConfig:Option[String],rasync:Boolean) =
+    parse(baseUri)
+
+  def dbType:String = rdbType
   // if db is defined, then dbCondfig is not valid
   def db:Option[String] = rdb
   // defined dbConfig contains everything (user/pass/type/url/database)
@@ -42,15 +60,74 @@ case class JdbcURI(uri:String) {
   def host:String = rhost
   def port:Int = rport
   def async:Boolean = rasync
+  
+  def schema:Option[String] = params.get("schema").orElse(params.get("currentSchema"))
+
+  // Extract timezone from query parameters
+  def timezone:Option[String] = params.get("TimeZone").orElse(params.get("timezone"))
+  def opts:Map[String,String] = params
+
+  // Construct proper JDBC URL for DriverManager or jasync-sql
+  // Maps generic dbType to actual JDBC driver name (postgres -> postgresql)
+  // If async=true, returns jasync-sql format (without jdbc: prefix and query parameters)
+  // If async=false, returns standard JDBC URL format
+  def getJdbcUrl(async: Boolean = false): String = {
+    val driverName = dbType match {
+      case "postgres" => "postgresql"
+      case other => other
+    }
+    
+    // Build user:pass@ part if credentials are available (only for async jasync-sql format)
+    val credentials = if (async) {
+      (user, pass) match {
+        case (Some(u), Some(p)) => s"${u}:${p}@"
+        case (Some(u), None) => s"${u}@"
+        case _ => ""
+      }
+    } else {
+      "" // JDBC URLs don't include credentials in the URL string
+    }
+    
+    val baseUrl = db match {
+      case Some(database) => s"jdbc:${driverName}://${credentials}${host}:${port}/${database}"
+      case None => dbConfig match {
+        case Some(config) => s"jdbc:${driverName}://${credentials}${host}:${port}/${config}"
+        case None => s"jdbc:${driverName}://${credentials}${host}:${port}"
+      }
+    }
+
+    // Append query parameters if present (only for sync JDBC URLs)
+    val url = if (params.nonEmpty && !async) {
+      val queryString = params.map { case (k, v) => s"${k}=${v}" }.mkString("&")
+      s"${baseUrl}?${queryString}"
+    } else {
+      baseUrl
+    }
+
+    val finalUrl = Util.replaceEnvVar(url)
+    
+    // Convert to jasync-sql format if async=true
+    if (async) {
+      // Remove jdbc: prefix and query parameters for jasync-sql
+      finalUrl.replaceFirst("^jdbc:", "").split("\\?")(0)
+    } else {
+      finalUrl
+    }
+  }
+  
 
   def parseCred(userPass:String) = userPass.split(":").toList match {
-    case u :: p :: _ => (Some(u),Some(p))
-    case u :: Nil => (Some(u),None)
+    case u :: p :: _ => (Util.resolveEnvVar(u),Util.resolveEnvVar(p))
+    case u :: Nil => (Util.resolveEnvVar(u),None)
   }
 
-  def parseHost(hostPort:String) = hostPort.split(":").toList match {
-    case h :: p :: _ => (h,p.toInt)
-    case h :: Nil => (h,5432)
+  def parseHost(hostPort:String) = {
+    // Resolve environment variables first, then split on colon
+    val resolved = Util.replaceEnvVar(hostPort)
+    resolved.split(":").toList match {
+      case h :: p :: _ => (h, p.toInt)
+      case h :: Nil => (h, 5432)
+    }
   }
 
   def parseDbType(dbType:String) = dbType.split(":").toList match {
@@ -97,10 +174,10 @@ case class JdbcURI(uri:String) {
       // style postgres:// or mysql://
       case dbType :: userPass :: hostPort :: db :: Nil => 
         val (dbt,async) = parseDbType(dbType)
-        (dbt,parseCred(userPass),parseHost(hostPort),Some(db),None,async)
+        (dbt,parseCred(userPass),parseHost(hostPort),Util.resolveEnvVar(db),None,async)
       case dbType :: hostPort :: db :: Nil =>
         val (dbt,async) = parseDbType(dbType) 
-        (dbt,(None,None),parseHost(hostPort),Some(db),None,async)
+        (dbt,(None,None),parseHost(hostPort),Util.resolveEnvVar(db),None,async)
       case dbType :: dbConfig :: Nil => 
         val (dbt,async) = parseDbType(dbType)
         (dbt,(None,None),("localhost",5432),None,Some(dbConfig),async)

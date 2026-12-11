@@ -19,7 +19,7 @@ import play.api.libs.json.JsValue
 import play.api.libs.json.Writes
 import play.api.libs.json.Json
 
-import io.syspulse.skel.ai.core.openai.OpenAiURI
+import io.syspulse.skel.ai.core.OpenAiURI
 import io.syspulse.skel.ext.{ExtClient, Detector, Contract, DetectorSchema, Trigger}
 import io.syspulse.skel.ai.agent.AgentFunction
 import io.syspulse.skel.ai.agent.AgentAssistant
@@ -30,7 +30,7 @@ class AgentExt(val uri:OpenAiURI,implicit val extClient:ExtClient) extends Agent
   def getName(): String = "ext-agent"
 
   override def getModel() = 
-    uri.model.getOrElse(ModelId.gpt_4o_mini)
+    uri.model.getOrElse("gpt-5.2")
     //ModelId.gpt_3_5_turbo
   
   def getInstructions(): String = 

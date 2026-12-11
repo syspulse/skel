@@ -16,7 +16,7 @@ import io.cequence.openaiscala.service.{OpenAIService, OpenAIServiceFactory}
 import io.cequence.openaiscala.domain.ModelId
 import scala.concurrent.{ExecutionContext, Future}
 import play.api.libs.json.JsValue
-import io.syspulse.skel.ai.core.openai.OpenAiURI
+import io.syspulse.skel.ai.core.OpenAiURI
 import io.syspulse.skel.ai.agent.AgentFunction
 import io.syspulse.skel.ai.agent.AgentFile
 
@@ -28,7 +28,7 @@ class AgentHelp(val uri:OpenAiURI) extends AgentFile {
   def getName(): String = "help-agent"
 
   override def getModel() = 
-    uri.model.getOrElse(ModelId.gpt_4o)
+    uri.model.getOrElse("gpt-5.2")
     //ModelId.gpt_3_5_turbo
   
   def getInstructions(): String = 

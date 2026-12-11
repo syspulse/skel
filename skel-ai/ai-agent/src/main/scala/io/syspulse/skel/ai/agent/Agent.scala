@@ -21,7 +21,7 @@ import play.api.libs.json.JsValue
 
 import io.cequence.wsclient.service.PollingHelper
 import scala.util.{Try,Success,Failure}
-import io.syspulse.skel.ai.core.openai.OpenAiURI
+import io.syspulse.skel.ai.core.OpenAiURI
 import io.cequence.openaiscala.domain.response.Assistant
 import io.cequence.openaiscala.domain.response.DeleteResponse
 
@@ -58,7 +58,7 @@ trait Agent extends PollingHelper {
   
   def getName(): String
 
-  def getModel(): String = ModelId.gpt_4o
+  def getModel(): String = "gpt-5.2"
 
   def getInstructions(): String
   

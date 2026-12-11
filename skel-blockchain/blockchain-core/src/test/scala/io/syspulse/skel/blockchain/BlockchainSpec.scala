@@ -242,8 +242,7 @@ class BlockchainSpec extends AnyWordSpec with Matchers {
 
     "should have correct chain IDs for test networks" in {
       Blockchain.BSC_TESTNET.id should ===(Some("97"))
-      Blockchain.ETHEREUM_SEPOLIA.id should ===(Some("11155111"))
-      Blockchain.ETHEREUM_SEPOLIA.id should ===(Some("11155111"))
+      Blockchain.ETHEREUM_SEPOLIA.id should ===(Some("11155111"))      
       Blockchain.ANVIL.id should ===(Some("31337"))
       Blockchain.ETHEREUM_HOLESKY.id should ===(Some("17000"))
       Blockchain.POLYGON_AMOY.id should ===(Some("80002"))
@@ -256,6 +255,38 @@ class BlockchainSpec extends AnyWordSpec with Matchers {
       b.tok should ===(Some("SOMI"))
       b.dec should ===(Some(18))
       b.exp should ===(Some("https://explorer.somnia.network"))
+    }
+
+    "parse 'avalanche_fuji' -> 'Avalanche Fuji'" in {
+      val b1 = Blockchain("avalanche_fuji")
+      b1 should ===(Blockchain.AVALANCHE_FUJU)
+      b1.id should ===(Some("43113"))
+      b1.tok should ===(Some("AVAX"))
+      b1.dec should ===(Some(18))
+      b1.exp should ===(Some("https://subnets-test.avax.network/c-chain"))
+
+      val b2 = Blockchain("avalanche_testnet")
+      b2 should ===(Blockchain.AVALANCHE_FUJU)
+      b2.id should ===(Some("43113"))
+      b2.tok should ===(Some("AVAX"))
+      b2.dec should ===(Some(18))
+      b2.exp should ===(Some("https://subnets-test.avax.network/c-chain"))
+    }
+
+    "parse 'base_sepolia' -> 'Base Sepolia'" in {
+      val b1 = Blockchain("base_sepolia")
+      b1 should ===(Blockchain.BASE_SEPOLIA)
+      b1.id should ===(Some("84532"))
+      b1.tok should ===(Some("ETH"))
+      b1.dec should ===(Some(18))
+      b1.exp should ===(Some("https://sepolia.basescan.org"))
+
+      val b2 = Blockchain("base_testnet")
+      b2 should ===(Blockchain.BASE_SEPOLIA)
+      b2.id should ===(Some("84532"))
+      b2.tok should ===(Some("ETH"))
+      b2.dec should ===(Some(18))
+      b2.exp should ===(Some("https://sepolia.basescan.org"))
     }
   }    
 }

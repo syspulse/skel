@@ -5,6 +5,7 @@ object Dependencies {
     // lazy val scala = "2.13.13"
     // lazy val scala = "2.13.15"
     lazy val scala = "2.13.16"
+    //lazy val scala = "2.13.18"
 
     // Versions
     lazy val versionScalaLogging = "3.9.2"
@@ -12,7 +13,7 @@ object Dependencies {
     lazy val alpakkaVersion = "3.0.4"  
     lazy val akkaHttpVersion = "10.2.9" //"10.2.4"
     lazy val akkaKafkaVersion = "2.0.3"
-    lazy val kafkaAvroSerVersion = "5.4.1"
+    lazy val kafkaAvroSerVersion = "5.4.11"
     
     // 3.12.0 - Postgres JAsync does not support Postgres 14 
     lazy val quillVersion = "3.19.0" //"4.8.0" //"3.12.0" //"3.5.2" //"3.6.0"
@@ -38,7 +39,10 @@ object Dependencies {
     //lazy val graalJsVersion = "23.0.0" // (for non-polyglot)
     lazy val graalJsVersion = "24.1.0" // (for non-polyglot)
     lazy val graalPolyglotVersion = "24.1.0"
-    
+
+    lazy val temporalVersion = "1.32.1"
+    lazy val grpcVersion = "1.58.1"  // Must match Temporal SDK version
+
     lazy val appNameHttp = "skel-http"
     lazy val appBootClassHttp = "io.syspulse.skel.service.App"
     
@@ -67,7 +71,9 @@ object Dependencies {
     lazy val appNameElastic = "skel-elastic"
     lazy val appBootClassElastic = "io.syspulse.skel.ingest.elastic.App"
 
-    lazy val skelVersion = "0.15.0"
+    lazy val skelVersion = "0.20.0"
+    // same version inside skel (used for its own Apps)
+    lazy val appVersion = skelVersion
     
     lazy val jarPrefix = "server-"
     
@@ -155,6 +161,8 @@ object Dependencies {
 
     val libKafkaAvroSer =   "io.confluent"                    % "kafka-avro-serializer" % kafkaAvroSerVersion
 
+    val libEmbeddedPostgres = "io.zonky.test" % "embedded-postgres" % "2.0.7" % Test
+
     val libScalaTest =      "org.scalatest"                   %% "scalatest"            % "3.2.17" //"3.1.2"// % Test
     //val libSpecs2core =     "org.specs2"                    %% "specs2-core"          % "2.4.17"
     val libAkkaTestkit =    "com.typesafe.akka"               %% "akka-http-testkit"        % akkaHttpVersion// % Test
@@ -194,10 +202,10 @@ object Dependencies {
       ExclusionRule("org.bouncycastle", "bcprov-jdk15on")      
     )
     // Refactored: https://github.com/syspulse/eth-abi
-    val libEthAbi =           "com.github.lbqds"                %% "ethabi"             % "0.4.1" 
+    val libEthAbi =           "com.github.lbqds"                %% "ethabi"             % "0.5.1" 
     
     //val libOssLabzEvmAbi =    "net.osslabz"                     % "evm-abi-decoder"     % "0.1.0" exclude("org.bouncycastle", "bcprov-jdk15on")
-    val libOssLabzEvmAbi =    "net.osslabz"                     % "evm-abi-decoder"     % "0.1.2" excludeAll(
+    val libOssLabzEvmAbi =    "net.osslabz"                     % "evm-abi-decoder"     % "0.1.2.13" excludeAll(
       ExclusionRule("org.bouncycastle", "bcprov-jdk15on"),
       ExclusionRule("com.fasterxml.jackson.core"),
     )
@@ -254,6 +262,7 @@ object Dependencies {
     val libLevelDB =          "org.fusesource.leveldbjni" % "leveldbjni-all" % "1.8"  % Test
     
     val libElastic4s =        "com.sksamuel.elastic4s" %% "elastic4s-client-esjava" % elastic4sVersion
+    val libElastic4sAkka =    "com.sksamuel.elastic4s" %% "elastic4s-client-akka" % elastic4sVersion
     val libElastic4sTest =    "com.sksamuel.elastic4s" %% "elastic4s-testkit" % elastic4sVersion % "test"
 
     val libCourier =          "com.github.daddykotex"         %% "courier"                    % "3.2.0"
@@ -280,7 +289,28 @@ object Dependencies {
 
     val libCequenceOpenAiClient = "io.cequence"               %% "openai-scala-client"            %  "1.2.0" //"1.1.1"
     val libCequenceOpenAiStream = "io.cequence"               %% "openai-scala-client-stream"     %  "1.2.0" //"1.1.1"
-   // ---------------------------------------------------------------------------------------------------------------------
+
+    // TDLight Java - TDLib-based MTProto user API implementation
+    val libTdLightJava =     "it.tdlight" % "tdlight-java" % "3.4.4+td.1.8.52"
+    // Native libraries for Linux amd64 with OpenSSL 3.x (version managed by tdlight-java POM)
+    val libTdLightNatives =  "it.tdlight" % "tdlight-natives" % "4.0.558" classifier "linux_amd64_gnu_ssl3"
+
+    val libTemporalJavaSDK = "io.temporal" % "temporal-sdk" % temporalVersion
+
+    // Jackson dependencies for Temporal (Scala support)
+    val libJacksonScala =   "com.fasterxml.jackson.module" %% "jackson-module-scala" % "2.15.4"
+    val libJacksonCore =    "com.fasterxml.jackson.core"    % "jackson-databind"     % "2.15.4"
+
+    // gRPC dependencies - must match Temporal SDK requirements
+    val libGrpcApi =        "io.grpc" % "grpc-api"           % grpcVersion
+    val libGrpcNettyShaded ="io.grpc" % "grpc-netty-shaded"  % grpcVersion
+    val libGrpcProtobuf =   "io.grpc" % "grpc-protobuf"      % grpcVersion
+    val libGrpcStub =       "io.grpc" % "grpc-stub"          % grpcVersion
+
+    // ---------------------------------------------------------------------------------------------------------------------
+    
+    // ---------------------------------------------------------------------------------------------------------------------
+
     // Projects
     val libAkka = Seq(libAkkaActor,libAkkaActorTyped,libAkkaStream)
     val libAlpakka = Seq(libAlpakkaInfluxDB)
@@ -306,5 +336,9 @@ object Dependencies {
     val libSparkAWS = libSpark ++ Seq(libHadoopAWS,libAWSJavaSDK)
 
     val libPdfGen = Seq(libFlyingSaucer,libThymeleaf,libNekoHtml,libJSoup)
+
+    val libTelegram = Seq(libTdLightJava,libTdLightNatives)
+
+    val libTemporal = Seq(libTemporalJavaSDK,libJacksonScala,libJacksonCore,libGrpcApi,libGrpcNettyShaded,libGrpcProtobuf,libGrpcStub)
   }
   

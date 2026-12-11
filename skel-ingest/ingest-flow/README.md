@@ -142,3 +142,55 @@ Client:
 ```
 ./run-ingest.sh -f "twitter://${CONSUMER_KEY}:${CONSUMER_SECRET}@syspusle?freq=60000"
 ```
+
+## Telegram
+
+Listen to Groups and Channels. Both ID and Names can be used
+
+__NOTE__: Receiving messages in Group for Bot requires disabling privay mode in @BotFather (Settings -> Group Privacy)
+
+```
+./run-ingest.sh -f "telegram://${TELEGRAM_BOT_TOKEN}@-1003611976348,-5111202365?freq=3000"
+```
+
+Send to Group (not channel). Only chat_id is supported:
+
+```
+./run-ingest.sh -o "telegram://${TELEGRAM_BOT_TOKEN}@-1003611976348"
+```
+
+
+## Pipe
+
+Create mulitple Pipelines from `--pipeline.flow`.
+
+There is no internal connection between Pipelines
+
+
+## Flow
+
+Create mulitple Pipelines as a single Flow from `--pipeline.flow`.
+
+All Pipeines are connected: Pipeline1(Sink) -> Pipeline2(Source)
+
+Flow and Ingest support __FlowProcessor__
+
+FlowProcessor is a simple `Flow[T]` which excepts `T` and produces `Seq[T]`
+
+Example shows a mix of random elements generation, deduplication, thottling and prininting at differente stages of the Flow:
+```
+APP_EXEC=bloop ./run-ingest.sh ingest -f clock://100://rand://3 "print://>" dedup://500 throttle://2000 "print://======>" -o null://
+```
+
+
+### Example of Complex data feed parsing
+
+1. Fee data from Twitter Channel
+2. Catch only twits with ALERT keyword
+3. Extract media files http references from Twits
+4. fix-http.js does this: `"image://" + input.replace(/"/g, '');`
+5. PROMPT-3.txt asks to process images to json
+
+```
+./run-ingest.sh ingest -f twitters://hacks 'script://regexp://.*ALERT.*' 'script://jq://.media[]' 'script://js://file://fix-http.js' 'ai://openai://?prompt=file://PROMPT-3.txt&output=json_object&timeout=60000'
+```

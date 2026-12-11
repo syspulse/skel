@@ -85,6 +85,8 @@ abstract class Pipeline[I,T,O <: skel.Ingestable](
     log.info(s"feed=${feed}")
     val src0 = feed.split("://").toList match {
       case "null" :: _ => fromNull
+      case "rand" :: Nil => fromRand("32")
+      case "rand" :: expr :: Nil => fromRand(expr)
       case "kafka" :: _ => fromKafka(feed)
       case "http" :: _ => {
         if(feed.contains(",")) {
@@ -153,7 +155,13 @@ abstract class Pipeline[I,T,O <: skel.Ingestable](
 
       case "twitter" :: uri :: Nil => fromTwitter(uri,frameDelimiter = delimiter,frameSize = buffer)
 
+      case "telegram" :: uri :: Nil => fromTelegram(feed,frameDelimiter = delimiter,frameSize = buffer)
+      case "telegram" :: Nil => fromTelegram("telegram://skel-telegram",frameDelimiter = delimiter,frameSize = buffer)
+      case "tel" :: uri :: Nil => fromTelegramUser(feed, frameDelimiter = delimiter, frameSize = buffer)
+
       case "akka" :: uri :: Nil => fromAkka(feed)
+
+      case "redis" :: uri :: Nil => fromRedis[O](feed,format)(fmt,system)      
 
       case "" :: Nil => fromStdin(frameDelimiter = delimiter, frameSize = buffer) 
       case file :: Nil => fromFile(file,chunk,frameDelimiter = delimiter,frameSize = buffer)
@@ -225,7 +233,13 @@ abstract class Pipeline[I,T,O <: skel.Ingestable](
       case "stdout" :: _ => toStdout(format=format)
       case "stderr" :: _ => toStderr(format=format)
 
-      case "akka" :: uri :: Nil => toAkka[O](output,format)      
+      case "akka" :: uri :: Nil => toAkka[O](output,format)
+
+      case "redis" :: uri :: Nil => toRedis[O](output,format)(fmt,system)
+      case "redis" :: Nil => toRedis[O](output,format)(fmt,system)
+
+      case "telegram" :: uri :: Nil => toTelegram[O](output)(fmt,system)
+      case "telegram" :: Nil => toTelegram[O]("telegram://skel-telegram")(fmt,system)
 
       case "" :: Nil => toStdout(format=format)
       case _ => toFile(output,format)

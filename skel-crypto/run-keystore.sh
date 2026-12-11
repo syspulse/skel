@@ -23,4 +23,6 @@ echo "app: $APP"
 echo "site: $SITE"
 echo "main: $MAIN"
 
+export APP_EXEC=${APP_EXEC:-bloop}
+
 exec ../run-app.sh $APP $MAIN "$@"

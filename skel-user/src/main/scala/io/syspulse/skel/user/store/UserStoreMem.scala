@@ -1,75 +1,101 @@
 package io.syspulse.skel.user.store
 
-import scala.util.{Try,Success,Failure}
 import scala.collection.immutable
-import scala.concurrent.Future
+import scala.concurrent.{Future, ExecutionContext}
+import java.util.regex.Pattern
 
-import akka.actor.typed.ActorRef
-import akka.actor.typed.Behavior
-import akka.actor.typed.scaladsl.Behaviors
 import com.typesafe.scalalogging.Logger
 
 import io.jvm.uuid._
 
 import io.syspulse.skel.user.User
+import io.syspulse.skel.user.server.UserUpdateReq
 import io.syspulse.skel.ErrNotFound
 
 class UserStoreMem extends UserStore {
   val log = Logger(s"${this}")
-  
-  var users: Map[UUID,User] = Map()
 
-  def all:Seq[User] = users.values.toSeq
+  var users: Map[UUID, User] = Map()
 
-  def size:Long = users.size
+  def all: Future[Seq[User]] = Future.successful(users.values.toSeq)
+  def size: Future[Long] = Future.successful(users.size.toLong)
 
-  def +(user:User):Try[User] = { 
+  override def list(from: Option[Long], size: Option[Long])(implicit ec: ExecutionContext): Future[UserStore.Page] = {
+    val allUsers = users.values.toSeq
+    val total = allUsers.size.toLong
+    val pageUsers = (from, size) match {
+      case (Some(f), Some(s)) => page(allUsers, f, s)
+      case (None, None)       => allUsers
+      case _                  => allUsers
+    }
+    Future.successful(UserStore.Page(pageUsers, total))
+  }
+
+  def +(user: User): Future[User] = {
     users = users + (user.id -> user)
     log.info(s"add: ${user}")
-    Success(user)
+    Future.successful(user)
   }
 
-  def del(id:UUID):Try[UUID] = { 
+  def del(id: UUID): Future[UUID] = {
     val sz = users.size
-    users = users - id;
+    users = users - id
     log.info(s"del: ${id}")
-    if(sz == users.size) Failure(new ErrNotFound(s"${id}")) else Success(id)  
+    if (sz == users.size) Future.failed(new ErrNotFound(s"${id}")) else Future.successful(id)
   }
 
-  // def -(user:User):Try[UserStore] = {     
-  //   del(user.id)
-  // }
-
-  def ?(id:UUID):Try[User] = users.get(id) match {
-    case Some(u) => Success(u)
-    case None => Failure(new ErrNotFound(s"${id}"))
+  def ?(id: UUID): Future[User] = users.get(id) match {
+    case Some(u) => Future.successful(u)
+    case None    => Future.failed(new ErrNotFound(s"${id}"))
   }
 
-  def findByXid(xid:String):Option[User] = {
-    users.values.find(_.xid.toLowerCase == xid.toLowerCase())
+  def findByXid(xid: String): Future[Option[User]] = {
+    Future.successful(users.values.find(u => u.xid.exists(_.equalsIgnoreCase(xid))))
   }
 
-  def findByEmail(email:String):Option[User] = {
-    users.values.find(_.email.toLowerCase == email.toLowerCase)
+  def findByEmail(email: String): Future[Option[User]] = {
+    Future.successful(users.values.find(_.email.equalsIgnoreCase(email)))
   }
 
-  def update(id:UUID,email:Option[String]=None,name:Option[String]=None,avatar:Option[String]=None):Try[User] = {
-    this.?(id) match {
-      case Success(user) => 
-        val user1 = modify(user,email,name,avatar)
-        this.+(user1)
-        Success(user1)
-      case f => f
+  def findByData(path: String, value: String): Future[Seq[User]] =
+    Future.successful(
+      users.values.filter(u => u.data.flatMap(UserStore.jsonPathText(_, path)).contains(value)).toSeq,
+    )
+
+  def update(id: UUID, req: UserUpdateReq): Future[User] = {
+    implicit val ec: ExecutionContext = scala.concurrent.ExecutionContext.global
+    ?(id).map { user =>
+      val user1 = applyUpdate(user, req)
+      users = users + (user1.id -> user1)
+      user1
     }
   }
 
-  // Async not implemented
-  // def +!(user:User):Future[User] = throw new NotImplementedError()
-  // def delAsync(id:UUID):Future[UUID] = throw new NotImplementedError()
-  // def ?!(id:UUID):Future[User] = throw new NotImplementedError()
-  // def allAsync:Future[Seq[User]] = throw new NotImplementedError()
-  // def sizeAsync:Future[Long] = throw new NotImplementedError()
-  def findByXidAsync(xid:String):Future[User] = throw new NotImplementedError()
-  def findByEmailAsync(email:String):Future[User] = throw new NotImplementedError()
-  def updateAsync(id:UUID, email:Option[String] = None, name:Option[String] = None, avatar:Option[String] = None):Future[User] = throw new NotImplementedError()
+  private def regexpMatch(pattern: Pattern, text: String): Boolean =
+    pattern.matcher(text).find()
+
+  def search(query: String, from: Option[Long] = None, size: Option[Long] = None): Future[UserStore.Page] = {
+    val q = //UserStore.normalizeSearchQuery(query)
+      query  
+
+    if (q.length < UserStore.SEARCH_MIN_LEN) return Future.successful(UserStore.Page(Seq.empty, 0))
+
+    val pattern =
+      try Pattern.compile(q, Pattern.CASE_INSENSITIVE)
+      catch { case _: Exception => return Future.failed(new Exception(s"invalid regex: '${q}'")) }
+
+    val matched = users.values.filter { u =>
+      regexpMatch(pattern, u.email) ||
+        u.name.exists(regexpMatch(pattern, _)) ||
+        u.xid.exists(regexpMatch(pattern, _))
+    }.toSeq
+
+    val total = matched.size.toLong
+    val pageUsers = (from, size) match {
+      case (Some(f), Some(s)) => page(matched, f, s)
+      case (None, None)       => matched
+      case _                  => matched
+    }
+    Future.successful(UserStore.Page(pageUsers, total))
+  }
 }

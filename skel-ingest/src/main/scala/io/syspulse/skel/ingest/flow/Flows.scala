@@ -50,6 +50,14 @@ import io.getquill._
 import io.getquill.context._
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
 
+// Redis
+import scredis.Redis
+import scredis.Client
+import scredis.protocol.AuthConfig
+import scredis.RedisConfig
+import scredis.PubSubMessage
+import io.syspulse.skel.uri.RedisURI
+
 import io.syspulse.skel
 import io.syspulse.skel.Ingestable
 import io.syspulse.skel.util.Util
@@ -60,6 +68,7 @@ import io.syspulse.skel.uri.TwitterURI
 import io.syspulse.skel.uri.AkkaURI
 import io.syspulse.skel.elastic.ElasticClient
 import io.syspulse.skel.twitter.FromTwitter
+import io.syspulse.skel.telegram.{FromTelegram, FromTelegramUser, ToTelegram}
 
 import spray.json.JsonFormat
 import java.nio.file.StandardOpenOption
@@ -117,6 +126,8 @@ import akka.http.scaladsl.model.ws.WebSocketRequest
 import akka.actor.ActorNotFound
 import com.typesafe.config.ConfigFactory
 import akka.http.scaladsl.model.HttpHeader
+import scredis.RedisConfigDefaults
+import java.util.Base64
 
 object Flows extends Flows {
 
@@ -218,6 +229,39 @@ trait Flows {
     //Future { for( i <- Range(0,1000)) { Thread.sleep(1000); cronActor ! ByteString(s"${i}\n") } }
 
     cronSourceMat
+  }
+
+  def fromRand(expr:String) = {
+    def randHex(n:Int) = ByteString(Util.hex(Random.nextBytes(n),false))
+    def randBase64(n:Int) = ByteString(Base64.getEncoder.encodeToString(Random.nextBytes(n)))
+    def randStr(n:Int) = ByteString(Random.nextString(n))
+    def randInt(n:Int) = ByteString(Random.nextInt(n).toString)
+    
+    // Base58 alphabet (excludes 0, O, I, l to avoid confusion)
+    val base58Chars = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz_"
+    def randBase58(n:Int) = {
+      val sb = new StringBuilder(n)
+      for (_ <- 0 until n) {
+        sb.append(base58Chars.charAt(Random.nextInt(base58Chars.length)))
+      }
+      ByteString(sb.toString)
+    }
+        
+    // Use lazy evaluation - generate random value on materialization
+    Source.fromIterator(() => Iterator.single(
+      expr.split(":").toList match {        
+        case "hex" :: n :: Nil => randHex(n.toInt)        
+        case "hex" :: Nil => randHex(32)
+        case "base64" :: n :: Nil => randBase64(n.toInt)
+        case "base64" :: Nil => randBase64(32)
+        case ("base58" | "txt") :: n :: Nil => randBase58(n.toInt)
+        case ("base58" | "txt") :: Nil => randBase58(58)
+        case "str" :: n :: Nil => randStr(n.toInt)
+        case "str" :: Nil => randStr(32)
+        case n :: Nil => randInt(n.toInt)        
+        case _ => randHex(32)
+      }
+    ))
   }
 
   def fromClock(expr:String) = {
@@ -520,10 +564,28 @@ trait Flows {
   }
 
   def fromTwitter(uri:String, frameDelimiter:String="\n",frameSize:Int=1024 * 1024, retry:RestartSettings=retrySettingsDefault)
-    (implicit as:ActorSystem,timeout:FiniteDuration) = { 
+    (implicit as:ActorSystem,timeout:FiniteDuration) = {
 
     val twitter = new FromTwitter(uri)
     twitter.source(frameDelimiter,frameSize)
+  }
+
+  def fromTelegram(uri:String, frameDelimiter:String="\n",frameSize:Int=1024 * 1024, retry:RestartSettings=retrySettingsDefault)
+    (implicit as:ActorSystem,timeout:FiniteDuration) = {
+
+    val telegram = new FromTelegram(uri)
+    telegram.source(frameDelimiter,frameSize)
+  }
+
+  def fromTelegramUser(uri:String, frameDelimiter:String="\n", frameSize:Int=1024 * 1024)
+    (implicit as:ActorSystem) = {
+    val from = new FromTelegramUser(uri)
+    from.byteSource(frameDelimiter, frameSize)
+  }
+
+  def toTelegram[T <: Ingestable](uri:String)(implicit fmt:JsonFormat[T],as:ActorSystem) = {
+    val telegram = new ToTelegram[T](uri)
+    telegram.sink()
   }
 
 // ==================================================================================================
@@ -1455,186 +1517,385 @@ trait Flows {
       .toMat(Sink.ignore)(Keep.right)
   }
 
-// ====================================================================================================================================
-// ====================================================================================================================================
-// ====================================================================================================================================
-    // === JDBC ============================================================================================  
-class ToJDBC[T <: Ingestable](dbUri:String,configuration:Option[Configuration]=None) 
-  extends skel.store.StoreDBCore(dbUri,"",None) {
-  
-  val ctx = dbType match {
-    case "mysql" => 
-      new MysqlJdbcContext(NamingStrategy(SnakeCase),new HikariDataSource(hikariConfig)) //with Queries
-    case "postgres" => 
-      new PostgresJdbcContext(NamingStrategy(SnakeCase),new HikariDataSource(hikariConfig)) //with Queries      
-    case _ => 
-      new MysqlJdbcContext(NamingStrategy(SnakeCase),new HikariDataSource(hikariConfig)) //with Queries
-  }
-
-  import ctx._
-        
-  def flow() = Flow[T].map( t => {
-    log.debug(s"INSERT: ${t}")
-
-    val SQL_DATA = Util.traverseAnySQL(t).map( kv => kv._2).mkString(",")
-
-    val SQL = s"INSERT INTO ${t.getClass().getSimpleName()} VALUES(${SQL_DATA})"
-
-    log.debug(s"SQL='${SQL}'")
-
-    try {
-      //ctx.insertOnly(t)
-      val r = ctx.executeAction(SQL)(ExecutionInfo.unknown, ())
-      t
-    } catch {
-      case e:Exception => 
-        throw new Exception(s"could not insert: ${e}")
+  def toRedis[T <: Ingestable](uri:String,format:String = "")(fmt:JsonFormat[T],as:ActorSystem) = {
+    val redis = new ToRedis[T](uri,format)(fmt,as)    
+    val sink = RestartSink.withBackoff[T](retrySettingsDefault) { () =>
+      log.info(s"Restarting -> Redis(${uri})...")
+      Sink.ignore
     }
-  })
-}
-
-// === Kafka ================================================================================================
-
-// Kafka Client Flows 
-class ToKafka[T <: Ingestable](uri:String,format:String)(implicit jf:JsonFormat[T]) extends skel.ingest.kafka.KafkaSink[T] {
-  import spray.json._
-  
-  val kafkaUri = KafkaURI(uri)
-  val formatOutput = if(!format.isBlank) format else if(kafkaUri.isRaw) "raw" else "json"
-  
-  val sink0 = sink(kafkaUri.broker,Set(kafkaUri.topic),ops = kafkaUri.ops)
-
-  def sink():Sink[T,_] = sink0
-  
-  override def transform(t:T):ByteString = {
-    // val o = if(kafkaUri.isRaw) 
-    //   ByteString(t.toString)
-    // else
-    //   ByteString(t.toJson.compactPrint)
-    formatter(t,formatOutput)
-  }  
-}
-
-class FromKafka[T <: Ingestable](uri:String) extends skel.ingest.kafka.KafkaSource[T] {
-  val kafkaUri = KafkaURI(uri)
     
-  def source():Source[ByteString,_] = source(
-    kafkaUri.broker,
-    Set(kafkaUri.topic),
-    kafkaUri.group,
-    offset = kafkaUri.offset,
-    ops = kafkaUri.ops
-  )
-}
- 
-// Elastic Client Flow
-class ToElastic[T <: Ingestable](uri:String)(jf:JsonFormat[T]) extends ElasticClient[T] {
-  val elasticUri = ElasticURI(uri)
-  connect(elasticUri.url,elasticUri.index)
+    redis.sink
+      .toMat(sink)(Keep.right)
+  }
 
-  override implicit val fmt:JsonFormat[T] = jf
+  def fromRedis[T <: Ingestable](uri:String,format:String = "")(fmt:JsonFormat[T],as:ActorSystem) = {    
+    //val redis = new FromRedis[T](uri,format)(fmt,as)
 
-  def sink():Sink[WriteMessage[T,NotUsed],Future[Done]] = 
-    ElasticsearchSink.create[T](
-      ElasticsearchParams.V7(getIndexName()), settings = getSinkSettings()
-    )(jf)
-
-  def transform(t:T):Seq[WriteMessage[T,NotUsed]] = {
-    // Key must be uqique to time series (it will be ID+Timestamp)
-    // For non-timestamp based it will be
-    val id = t.getKey
-    if(id.isDefined)
-      // Upsert with a new ID. 
-      // It will update if ID already exists
-      Seq(WriteMessage.createUpsertMessage(id.get.toString, t))
-    else {
-      // Insert always new record with automatically generated key
-      // DUPLICATES !
-      Seq(WriteMessage.createIndexMessage(t))
+    val source = RestartSource.withBackoff[ByteString](retrySettingsDefault) { () =>
+      log.info(s"Restarting -> Redis(${uri})...")
+      val redis = new FromRedis[T](uri,format)(fmt,as)      
+      redis.source      
     }
+
+    source
   }
-}
 
-// JsonWriter Tester
-class ToJson[T <: Ingestable](uri:String)(implicit fmt:JsonFormat[T]) {
-  import spray.json._
+// ====================================================================================================================================
+// ====================================================================================================================================
+// ====================================================================================================================================
+  class RedisClient(uri:String)(implicit as:ActorSystem) {    
+    val redisUri = RedisURI(uri)
+    val timeout = FiniteDuration(redisUri.timeout,TimeUnit.MILLISECONDS)
 
-  def sink():Sink[T,Any] = Sink.foreach(t => { println(s"${t.toJson.prettyPrint}"); System.out.flush })
-    
-  def transform(t:T):Seq[T] = {
-    Seq(t)
-  }
-}
-
-// Csv Tester
-class ToCsv[T <: Ingestable](uri:String) {
-  //def sink():Sink[T,Any] = Sink.foreach(t => {println(t.toCSV); System.out.flush()})
-
-  def sink(flush:Boolean = true):Sink[T,Any] =
-    Flow[T]
-      .map(o => if(o!=null) ByteString(o.toCSV+"\n") else ByteString())
-      .toMat(StreamConverters.fromOutputStream(() => System.out,flush))(Keep.both)
-
-  def transform(t:T):Seq[T] = {
-    Seq(t)
-  }
-}
-
-// ------------------------------------------------------------------------------------------------------------------
-case class AttributeActor(a: ActorRef) extends Attributes.Attribute
-
-class FromWebsocket[T <: Ingestable](uri:String,buffer:Int = 1024,helloMsg:Option[String] = None,headers:Seq[HttpHeader] = Seq())
-  (implicit as:ActorSystem,timeout:FiniteDuration) {
-  
-  val log = Logger(this.toString)
-
-  val webSocketFlow = Http()
-    .webSocketClientFlow(
-      WebSocketRequest(
-        uri,
-        extraHeaders = headers
-    ))
-  
-  val (a,s0) = Source
-    .actorRef[TextMessage](buffer,OverflowStrategy.fail)
-    .preMaterialize()
-
-  log.info(s"[${uri}]: Actor=${a}")
-  val s1 = s0
-    .viaMat(webSocketFlow)(Keep.both) // keep the materialized Future[WebSocketUpgradeResponse]      
-    .addAttributes(Attributes(AttributeActor(a)))
+    // import scredis.PubSubMessage
+    protected def subscriptionHandler: scredis.Subscription = {
+      case m: PubSubMessage.Subscribe => log.debug(s"Subscribed: ${m.channel}")
+      case m: PubSubMessage.Message => log.debug(s"Received: ${m.channel}: ${m.readAs[String]()}")
+      case m: PubSubMessage.Unsubscribe => log.debug(s"Unsubscribed: ${m.channelOpt}")
+      case m: PubSubMessage.PSubscribe => log.debug(s"Subscribed: ${m.pattern}")
+      case m: PubSubMessage.PMessage => log.debug(s"Received: ${m.channel}: ${m.pattern}: ${m.readAs[String]()}")
+      case m: PubSubMessage.PUnsubscribe => log.debug(s"Unsubscribed: ${m.patternOpt}")
+      case e: PubSubMessage.Error => log.warn(s"${e}")
+    }
       
-  def source() = s1.mapAsync(parallelism = 2)( m => {
-    log.debug(s"<- ${uri} ['${m}']")
-    m match {
-      case txt: TextMessage.Strict => 
-        Future.successful(ByteString(txt.text))
-      case bin: BinaryMessage.Strict => 
-        Future.successful(ByteString(bin.asTextMessage.getStrictText))
-      case TextMessage.Streamed(txtStream) => 
-        log.debug(s"${txtStream}")
-        val f = txtStream
-          .completionTimeout(timeout)
-          // .runFold(new StringBuilder())((b, s) => b.append(s))
-          // .map(b => ByteString(b.toString))
-          .runFold(ByteString())((b, s) => {
-            log.debug(s"${txtStream}: chunk:='${s}'")
-            b.++(ByteString(s))
-          })        
-        f
-                
-      case msg => 
-        Future.successful(m.asBinaryMessage.getStrictData)
+    // Generate unique name for this Redis client instance to avoid conflicts during reconnection
+    val clientName = s"redis-${redisUri.host}-${redisUri.port}-${System.currentTimeMillis()}-${java.util.UUID.randomUUID().toString.take(8)}"
+    
+    val redis = if(redisUri.channel.isDefined) {
+      val redis = Redis.withActorSystem(
+        host = redisUri.host,
+        port = redisUri.port,
+        authOpt = redisUri.pass match {
+          case None => None
+          case Some(u) => Some(AuthConfig(username = redisUri.user, password = redisUri.pass.getOrElse("")))
+        },
+        database = redisUri.db,
+        connectTimeout = timeout,
+        nameOpt = Some(clientName),
+        subscription = subscriptionHandler//RedisConfigDefaults.LoggingSubscription
+      )(as)      
+      redis
+    } else {
+      Redis(
+        host = redisUri.host,
+        port = redisUri.port,
+        authOpt = redisUri.pass match {
+          case None => None
+          case Some(u) => Some(AuthConfig(username = redisUri.user, password = redisUri.pass.getOrElse("")))
+        },
+        database = redisUri.db,
+        connectTimeout = timeout,
+        nameOpt = Some(clientName)
+     )
     }
-  })
 
-  if(helloMsg.isDefined) {
-    log.info(s"HELLO: '${helloMsg.get}' -> ${uri}")
-    a ! TextMessage.Strict(helloMsg.get)
+    def push(key:String,value:ByteString):Future[Boolean] = {
+      redisUri.channel match {
+        case Some(channel) => redis.publish(channel,value.utf8String).map(_ => true)
+        case None => redis.set(key,value.utf8String)
+      }
+    }
+    
+    // Import internal ActorSystem's dispatcher (execution context) to register callbacks
+    //import redis.dispatcher
+
+    def client() = redis
   }
 
-  def actor() = a
-}
+  class ToRedis[T <: Ingestable](uri:String,format:String)(implicit jf:JsonFormat[T],as:ActorSystem) extends RedisClient(uri)(as) {    
+    val formatOutput = if(!format.isBlank) format else "json"
+    
+    def transform(t:T):ByteString = {
+      formatter(t,formatOutput)
+    }
+
+    def sink = Flow[T]
+      .mapAsync(1)(t => {
+        val key = t.getKey.map(_.toString).getOrElse(t.hashCode().toString)
+        val o = this.transform(t)
+        val f = this.push(key,o).map(_ => t)        
+        f
+      })
+      .log("redis")
+  }
+
+  // from Redis supports only PubSub subscription
+  class FromRedis[T <: Ingestable](uri:String,format:String)(implicit jf:JsonFormat[T],as:ActorSystem) extends RedisClient(uri)(as) {        
+    val formatOutput = if(!format.isBlank) format else "json"
+
+    // Create a queue-based source for receiving messages from subscription
+    val (messageQueue, messageSource) = Source
+      .queue[ByteString](bufferSize = redisUri.ops.get("buffer").map(_.toInt).getOrElse(1000), OverflowStrategy.backpressure)
+      .preMaterialize()
+
+    override protected def subscriptionHandler: scredis.Subscription = {
+      case m: PubSubMessage.Subscribe => 
+        log.info(s"Subscribed: ${m.channel}")
+      case m: PubSubMessage.Message => 
+        val data = ByteString(m.readAs[String]())
+        messageQueue.offer(data).onComplete {
+          case Success(_) => log.debug(s"${data} -> ${m.channel}")
+          case Failure(e) => 
+            log.error(s"Failed to publish: ${m.channel}: ${e.getMessage}")
+            // Queue failure indicates source is closed, fail it to trigger restart
+            messageQueue.fail(new Exception(s"Queue offer failed: ${e.getMessage}", e))
+        }
+      case m: PubSubMessage.Unsubscribe => 
+        log.warn(s"Unexpected unsubscribe: ${m.channelOpt} - connection may be lost")
+        // Unexpected unsubscribe indicates connection loss, fail queue to trigger restart
+        messageQueue.fail(new Exception(s"Unexpected unsubscribe from channel: ${m.channelOpt}"))
+      case m: PubSubMessage.PSubscribe => 
+        log.debug(s"Subscribed: ${m.pattern}")
+      case m: PubSubMessage.PMessage => 
+        val data = ByteString(m.readAs[String]())
+        messageQueue.offer(data).onComplete {
+          case Success(_) => log.debug(s"${data} -> ${m.channel} (${m.pattern})")
+          case Failure(e) => 
+            log.error(s"Failed to publish: ${m.channel}: ${e.getMessage}")
+            messageQueue.fail(new Exception(s"Queue offer failed: ${e.getMessage}", e))
+        }
+      case m: PubSubMessage.PUnsubscribe => 
+        log.warn(s"Unexpected unsubscribe: ${m.patternOpt} - connection may be lost")
+        messageQueue.fail(new Exception(s"Unexpected unsubscribe from pattern: ${m.patternOpt}"))
+      case e: PubSubMessage.Error => 
+        log.error(s"PubSub error: ${e} - failing source to trigger restart")
+        // Connection error - fail the queue to trigger RestartSource
+        messageQueue.fail(new Exception(s"Redis PubSub error: ${e}"))
+
+      case e =>
+        log.error(s"Unexpected PubSub message",e)
+        messageQueue.fail(new Exception(s"Redis PubSub error: ${e}"))
+    }
+
+    def transform(t:T):ByteString = {
+      formatter(t,formatOutput)
+    }
+
+    def source: Source[ByteString, _] = {
+      if(!redisUri.channel.isDefined) {
+        throw new Exception(s"Channel undefined: ${uri}")
+      }
+
+      // Source.futureSource(
+      //   redis.subscriber.subscribe(redisUri.channel.get).map { _ =>
+      //     log.info(s"Subscribed to: ${redisUri.channel.get}")
+      //     messageSource            
+      //   }.recover {
+      //     case e: Exception =>
+      //       log.error(s"Failed to subscribe to Redis: ${e.getMessage}")
+      //       Source.failed(e)
+      //   }
+      // )
+      
+      // Subscribe asynchronously - if it fails, the source will fail
+      redis.subscriber.subscribe(redisUri.channel.get).onComplete {
+        case Success(_) => 
+          log.info(s"Subscribed to: ${redisUri.channel.get}")
+        case Failure(e) => 
+          log.error(s"Failed to subscribe to Redis: ${e.getMessage}")
+          // Fail the queue to trigger source failure and restart
+          messageQueue.fail(new Exception(s"Failed to subscribe: ${e.getMessage}", e))
+      }
+
+      // Add health check - periodically ping Redis to detect connection loss
+      // Merge health check failures with message source
+      val healthCheckInterval = FiniteDuration(redisUri.ops.get("healthCheck").map(_.toLong).getOrElse(5000L), TimeUnit.MILLISECONDS)
+      val healthCheckSource = Source
+        .tick(healthCheckInterval, healthCheckInterval, ())
+        .mapAsync(1) { _ =>
+          redis.ping().map(_ => ByteString.empty).recover {
+            case e: Exception =>
+              log.error(s"Redis health check failed: ${e.getMessage} - failing source to trigger restart")
+              messageQueue.fail(new Exception(s"Redis connection lost: ${e.getMessage}", e))
+              throw e
+          }
+        }
+        .filter(_.nonEmpty) // Filter out empty health check messages
+
+      // Merge message source with health check - if health check fails, source fails
+      Source.combine(messageSource, healthCheckSource)(Merge(_))
+        .log("redis")
+    }
+      
+  }
+
+  // === JDBC ============================================================================================  
+  class ToJDBC[T <: Ingestable](dbUri:String,configuration:Option[Configuration]=None) 
+    extends skel.store.StoreDBCore(dbUri,"",None) {
+    
+    val ctx = dbType match {
+      case "mysql" => 
+        new MysqlJdbcContext(NamingStrategy(SnakeCase),new HikariDataSource(hikariConfig)) //with Queries
+      case "postgres" => 
+        new PostgresJdbcContext(NamingStrategy(SnakeCase),new HikariDataSource(hikariConfig)) //with Queries      
+      case _ => 
+        new MysqlJdbcContext(NamingStrategy(SnakeCase),new HikariDataSource(hikariConfig)) //with Queries
+    }
+
+    import ctx._
+          
+    def flow() = Flow[T].map( t => {
+      log.debug(s"INSERT: ${t}")
+
+      val SQL_DATA = Util.traverseAnySQL(t).map( kv => kv._2).mkString(",")
+
+      val SQL = s"INSERT INTO ${t.getClass().getSimpleName()} VALUES(${SQL_DATA})"
+
+      log.debug(s"SQL='${SQL}'")
+
+      try {
+        //ctx.insertOnly(t)
+        val r = ctx.executeAction(SQL)(ExecutionInfo.unknown, ())
+        t
+      } catch {
+        case e:Exception => 
+          throw new Exception(s"could not insert: ${e}")
+      }
+    })
+  }
+
+  // === Kafka ================================================================================================
+
+  // Kafka Client Flows 
+  class ToKafka[T <: Ingestable](uri:String,format:String)(implicit jf:JsonFormat[T]) extends skel.ingest.kafka.KafkaSink[T] {
+    import spray.json._
+    
+    val kafkaUri = KafkaURI(uri)
+    val formatOutput = if(!format.isBlank) format else if(kafkaUri.isRaw) "raw" else "json"
+    
+    val sink0 = sink(kafkaUri.broker,Set(kafkaUri.topic),ops = kafkaUri.ops)
+
+    def sink():Sink[T,_] = sink0
+    
+    override def transform(t:T):ByteString = {
+      // val o = if(kafkaUri.isRaw) 
+      //   ByteString(t.toString)
+      // else
+      //   ByteString(t.toJson.compactPrint)
+      formatter(t,formatOutput)
+    }  
+  }
+
+  class FromKafka[T <: Ingestable](uri:String) extends skel.ingest.kafka.KafkaSource[T] {
+    val kafkaUri = KafkaURI(uri)
+      
+    def source():Source[ByteString,_] = source(
+      kafkaUri.broker,
+      Set(kafkaUri.topic),
+      kafkaUri.group,
+      offset = kafkaUri.offset,
+      ops = kafkaUri.ops
+    )
+  }
+  
+  // Elastic Client Flow
+  class ToElastic[T <: Ingestable](uri:String)(jf:JsonFormat[T]) extends ElasticClient[T] {
+    val elasticUri = ElasticURI(uri)
+    connect(elasticUri.url,elasticUri.index)
+
+    override implicit val fmt:JsonFormat[T] = jf
+
+    def sink():Sink[WriteMessage[T,NotUsed],Future[Done]] = 
+      ElasticsearchSink.create[T](
+        ElasticsearchParams.V7(getIndexName()), settings = getSinkSettings()
+      )(jf)
+
+    def transform(t:T):Seq[WriteMessage[T,NotUsed]] = {
+      // Key must be uqique to time series (it will be ID+Timestamp)
+      // For non-timestamp based it will be
+      val id = t.getKey
+      if(id.isDefined)
+        // Upsert with a new ID. 
+        // It will update if ID already exists
+        Seq(WriteMessage.createUpsertMessage(id.get.toString, t))
+      else {
+        // Insert always new record with automatically generated key
+        // DUPLICATES !
+        Seq(WriteMessage.createIndexMessage(t))
+      }
+    }
+  }
+
+  // JsonWriter Tester
+  class ToJson[T <: Ingestable](uri:String)(implicit fmt:JsonFormat[T]) {
+    import spray.json._
+
+    def sink():Sink[T,Any] = Sink.foreach(t => { println(s"${t.toJson.prettyPrint}"); System.out.flush })
+      
+    def transform(t:T):Seq[T] = {
+      Seq(t)
+    }
+  }
+
+  // Csv Tester
+  class ToCsv[T <: Ingestable](uri:String) {
+    //def sink():Sink[T,Any] = Sink.foreach(t => {println(t.toCSV); System.out.flush()})
+
+    def sink(flush:Boolean = true):Sink[T,Any] =
+      Flow[T]
+        .map(o => if(o!=null) ByteString(o.toCSV+"\n") else ByteString())
+        .toMat(StreamConverters.fromOutputStream(() => System.out,flush))(Keep.both)
+
+    def transform(t:T):Seq[T] = {
+      Seq(t)
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  case class AttributeActor(a: ActorRef) extends Attributes.Attribute
+
+  class FromWebsocket[T <: Ingestable](uri:String,buffer:Int = 1024,helloMsg:Option[String] = None,headers:Seq[HttpHeader] = Seq())
+    (implicit as:ActorSystem,timeout:FiniteDuration) {
+    
+    val log = Logger(this.toString)
+
+    val webSocketFlow = Http()
+      .webSocketClientFlow(
+        WebSocketRequest(
+          uri,
+          extraHeaders = headers
+      ))
+    
+    val (a,s0) = Source
+      .actorRef[TextMessage](buffer,OverflowStrategy.fail)
+      .preMaterialize()
+
+    log.info(s"[${uri}]: Actor=${a}")
+    val s1 = s0
+      .viaMat(webSocketFlow)(Keep.both) // keep the materialized Future[WebSocketUpgradeResponse]      
+      .addAttributes(Attributes(AttributeActor(a)))
+        
+    def source() = s1.mapAsync(parallelism = 2)( m => {
+      log.debug(s"<- ${uri} ['${m}']")
+      m match {
+        case txt: TextMessage.Strict => 
+          Future.successful(ByteString(txt.text))
+        case bin: BinaryMessage.Strict => 
+          Future.successful(ByteString(bin.asTextMessage.getStrictText))
+        case TextMessage.Streamed(txtStream) => 
+          log.debug(s"${txtStream}")
+          val f = txtStream
+            .completionTimeout(timeout)
+            // .runFold(new StringBuilder())((b, s) => b.append(s))
+            // .map(b => ByteString(b.toString))
+            .runFold(ByteString())((b, s) => {
+              log.debug(s"${txtStream}: chunk:='${s}'")
+              b.++(ByteString(s))
+            })        
+          f
+                  
+        case msg => 
+          Future.successful(m.asBinaryMessage.getStrictData)
+      }
+    })
+
+    if(helloMsg.isDefined) {
+      log.info(s"HELLO: '${helloMsg.get}' -> ${uri}")
+      a ! TextMessage.Strict(helloMsg.get)
+    }
+
+    def actor() = a
+  }
 
 }
 

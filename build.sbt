@@ -1,4 +1,4 @@
-javaOptions ++= Seq("-J-Xms2g -J-Xmx3g")
+javaOptions ++= Seq("-J-Xms2g -J-Xmx2g -J-XX:+UseG1GC")
 
 import scala.sys.process.Process
 import Dependencies._
@@ -24,17 +24,20 @@ Global / concurrentRestrictions += Tags.limit(Tags.Test, 1)
 //   scalapb.gen(grpc=false) -> (Compile / sourceManaged).value
 // )
 
-
 licenses := Seq(("ASF2", url("https://www.apache.org/licenses/LICENSE-2.0")))
 
 initialize ~= { _ =>
   System.setProperty("config.file", "conf/application.conf")
+  // println(s"envVars >>>>>: ${sys.env.toMap}")
 }
 
 //fork := true
 test / fork := true
 run / fork := true
 run / connectInput := true
+
+// inject envs into tests
+Test / envVars := sys.env.toMap
 
 enablePlugins(JavaAppPackaging)
 enablePlugins(DockerPlugin)
@@ -138,20 +141,36 @@ val sharedConfig = Seq(
     crossVersion := CrossVersion.binary,
     resolvers ++= Seq(
       Resolver.mavenLocal,
-      Opts.resolver.sonatypeSnapshots, 
+      Opts.resolver.sonatypeSnapshots,
       Opts.resolver.sonatypeReleases,
-      "spray repo"         at "https://repo.spray.io/",
+      //"spray repo"         at "https://repo.spray.io/",
       "sonatype releases"  at "https://oss.sonatype.org/content/repositories/releases/",
       "sonatype snapshots" at "https://oss.sonatype.org/content/repositories/snapshots/",
       "typesafe repo"      at "https://repo.typesafe.com/typesafe/releases/",
       "confluent repo"     at "https://packages.confluent.io/maven/",
       "consensys repo"     at "https://artifacts.consensys.net/public/maven/maven/",
-      "consensys teku"     at "https://artifacts.consensys.net/public/teku/maven/"
+      "consensys teku"     at "https://artifacts.consensys.net/public/teku/maven/",
+      "mchv"               at "https://mvn.mchv.eu/repository/mchv/"
     ),
 
     // needed to fix error with quill-jasync
     // org.scala-lang.modules:scala-java8-compat_2.13:1.0.2 (early-semver) is selected over {1.0.0, 0.9.1}
-    libraryDependencySchemes += "org.scala-lang.modules" %% "scala-java8-compat" % VersionScheme.Always
+    libraryDependencySchemes += "org.scala-lang.modules" %% "scala-java8-compat" % VersionScheme.Always,
+
+    // ----------------------- Bloop specific settings -------------------------------------------
+    // Add conf/ directory to classpath for running (NOT packaged in JAR)
+    Compile / unmanagedClasspath += Attributed.blank(baseDirectory.value / "conf"),
+    Runtime / unmanagedClasspath += Attributed.blank(baseDirectory.value / "conf"),
+
+    // Set working directory to project directory (not workspace root) for Bloop
+    run / javaOptions := {
+      val base = baseDirectory.value
+      Seq(s"-Duser.dir=$base")
+    },
+    Compile / javaOptions := {
+      val base = baseDirectory.value
+      Seq(s"-Duser.dir=$base")
+    }, 
   )
 
 // assemblyMergeStrategy in assembly := {
@@ -332,73 +351,137 @@ def appAssemblyConfig(appName:String,appMainClass:String) =
     assembly / assemblyJarName := jarPrefix + appName + "-" + "assembly" + "-"+  skelVersion + ".jar",
   )
 
+def appVersionConfig(ver: Option[String] = None) = Seq(
+  // Classpath root `version.properties` for [[io.syspulse.skel.config.ConfigurationArgs]] (same as adding under src/main/resources)
+  Compile / resourceGenerators += Def.task {
+    val out = (Compile / resourceManaged).value / "version.properties"
+    IO.write(out, s"version=${ver.getOrElse(version.value)}\n")
+    Seq(out)
+  }.taskValue
+)
 
 // ======================================================================================================================
 lazy val root = (project in file("."))
-  .aggregate(core, skel_serde, skel_cron, skel_video, skel_test, http, auth_core, skel_auth, skel_user, skel_kafka, skel_otp, skel_crypto, skel_dsl, scrap, cli, db_cli,
-             skel_plugin,
-             ingest_core, 
-             ingest_flow,
-             ingest_elastic,
-             ingest_dynamo,
-             ingest_twitter,
-             ingest_coingecko,
-             ingest,
-             skel_enroll,
-             skel_syslog,
-             syslog_core,
-             skel_notify,
-             notify_core,
-             skel_tag, 
-             skel_telemetry,
-             skel_job,
-             job_core,
-             crypto_kms,
-             blockchain_core,
-             blockchain_rpc,
-             blockchain_evm,
-             blockchain_tron,
-             blockchain_label,
-             eth_protocols,
-             skel_dns,
-             ai_core,
-             ai_agent,
-             skel_ai,
-             skel_tls,
-             tools,
-             skel_test
-             )
-  .dependsOn(core, skel_serde, skel_cron, skel_video, skel_test, http, auth_core, skel_auth, skel_user, skel_kafka, skel_otp, skel_crypto, skel_dsl, scrap, cli, db_cli,
-             skel_plugin,
-             ingest_core,
-             ingest_flow,
-             ingest_elastic,
-             ingest_dynamo,
-             ingest_twitter,
-             ingest_coingecko,
-             ingest,
-             skel_enroll,
-             skel_syslog,
-             syslog_core,
-             skel_notify,
-             notify_core,
-             skel_tag, 
-             skel_telemetry,
-             skel_job,
-             job_core,
-             blockchain_core,
-             blockchain_rpc,
-             blockchain_evm,
-             blockchain_tron,
-             blockchain_label,
-             eth_protocols,
-             skel_dns,
-             skel_ai,
-             ai_core,
-             ai_agent,
-             skel_tls,
-             skel_test
-             )  
+  .aggregate(skel_core, 
+            skel_serde, 
+            skel_cron, 
+            skel_video, 
+            skel_test, 
+            skel_http, 
+            auth_core,
+            auth_ext, 
+            skel_auth, 
+            skel_user, 
+            skel_kafka, 
+            skel_otp, 
+            skel_crypto, 
+            skel_dsl, 
+            skel_scrap, 
+            skel_cli, 
+            db_cli,
+            db_guard,
+            skel_plugin,
+            ingest_core, 
+            ingest_flow,
+            ingest_elastic,
+            ingest_dynamo,
+            ingest_twitter,
+            ingest_coingecko,
+            ingest_telegram,
+            skel_ingest,
+            skel_enroll,
+            skel_syslog,
+            syslog_core,
+            skel_notify,
+            notify_core,
+            skel_tag,            
+            skel_job,
+            job_core,            
+            crypto_kms,
+            blockchain_core,
+            blockchain_rpc,
+            blockchain_evm,
+            blockchain_tron,
+            blockchain_solana,
+            blockchain_label,
+            eth_core,
+            eth_protocols,
+            eth_x402,
+            skel_dns,
+            ai_core,
+            ai_agent,
+            skel_ai,
+            skel_tls,
+            tools,
+            skel_test,
+            skel_script,
+            skel_dash,
+            skel_explain,
+            skel_odometer,
+            ai_mcp,
+
+            telemetry_gen0,
+            telemetry_ext,
+  )
+  .dependsOn(
+            skel_core, 
+            skel_serde, 
+            skel_cron, 
+            skel_video, 
+            skel_test, 
+            skel_http, 
+            auth_core, 
+            auth_ext, 
+            skel_auth, 
+            skel_user, 
+            skel_kafka, 
+            skel_otp, 
+            skel_crypto, 
+            skel_dsl, 
+            skel_scrap, 
+            skel_cli, 
+            db_cli,
+            db_guard,
+            skel_plugin,
+            ingest_core,
+            ingest_flow,
+            ingest_elastic,
+            ingest_dynamo,
+            ingest_twitter,
+            ingest_coingecko,
+            ingest_telegram,
+            skel_ingest,
+            skel_enroll,
+            skel_syslog,
+            syslog_core,
+            skel_notify,
+            notify_core,
+            skel_tag,             
+            skel_job,
+            job_core,
+            blockchain_core,
+            blockchain_rpc,
+            blockchain_evm,
+            blockchain_tron,
+            blockchain_solana,
+            blockchain_label,
+            eth_protocols,
+            eth_core,
+            skel_dns,
+            skel_ai,
+            ai_core,
+            ai_agent,
+            skel_tls,
+            skel_test,
+            skel_script,
+            skel_dash,
+            skel_explain,
+            skel_odometer,
+            ai_mcp,
+
+            telemetry_gen0,
+            telemetry_ext,
+  )
   .disablePlugins(sbtassembly.AssemblyPlugin) // this is needed to prevent generating useless assembly and merge error
   .settings(
     
@@ -407,7 +490,7 @@ lazy val root = (project in file("."))
     dockerBuildxSettings
   )
 
-lazy val core = (project in file("skel-core"))
+lazy val skel_core = (project in file("skel-core"))
   .disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
       sharedConfig,
@@ -424,6 +507,7 @@ lazy val core = (project in file("skel-core"))
           libUUID, 
           libScodecBits,
           libUpickleLib,
+          libRequests,
           
           libDirWatcher,
           libDirWatcherScala,
@@ -435,7 +519,7 @@ lazy val core = (project in file("skel-core"))
 // it breaks logging with log4j2 !
 // FIXME !
 lazy val skel_serde = (project in file("skel-serde"))
-  .dependsOn(core) // needed only for App application
+  .dependsOn(skel_core) // needed only for App application
   // .disablePlugins(sbtassembly.AssemblyPlugin)
   .enablePlugins(JavaAppPackaging)
   .settings (
@@ -457,41 +541,44 @@ lazy val skel_serde = (project in file("skel-serde"))
           libHadoop,          
         ),
     )
-    
-lazy val skel_protobuf = (project in file("skel-protobuf"))
-  .dependsOn(core)
-  .enablePlugins(JavaAppPackaging)
-  .settings (
-      sharedConfig,
-      sharedConfigAssembly,
-      
-      appAssemblyConfig("skel-protobuf","io.syspulse.skel.protobuf.App"),
-      // name := "skel-serde",
 
-      Compile / PB.protoSources := Seq(sourceDirectory.value / "main" / "proto"),
-      Compile / PB.targets := Seq(
-        scalapb.gen() -> (Compile / sourceManaged).value / "scalapb"
-      ),
-      Compile / PB.protocOptions += "-I/usr/include",
-      Compile / unmanagedSourceDirectories += baseDirectory.value / "target" / "scala-2.13" / "src_managed",
+// =============================================================================
+// Disabled because of Bloop errors
+// =============================================================================    
+// lazy val skel_protobuf = (project in file("skel-protobuf"))
+//   .dependsOn(skel_core)
+//   .enablePlugins(JavaAppPackaging)
+//   .settings (
+//       sharedConfig,
+//       sharedConfigAssembly,
+      
+//       appAssemblyConfig("skel-protobuf","io.syspulse.skel.protobuf.App"),
+//       // name := "skel-serde",
+
+//       Compile / PB.protoSources := Seq(sourceDirectory.value / "main" / "proto"),
+//       Compile / PB.targets := Seq(
+//         scalapb.gen() -> (Compile / sourceManaged).value / "scalapb"
+//       ),
+//       Compile / PB.protocOptions += "-I/usr/include",
+//       Compile / unmanagedSourceDirectories += baseDirectory.value / "target" / "scala-2.13" / "src_managed",
       
 
-      libraryDependencies ++= libCommon ++
-        libTest ++ 
-        Seq(
-          libUUID, 
+//       libraryDependencies ++= libCommon ++
+//         libTest ++ 
+//         Seq(
+//           libUUID, 
           
-          // libProtobufProtoc,
-          // libProtobufJava,          
-          "com.google.api.grpc" % "proto-google-common-protos" % "2.43.0",
+//           // libProtobufProtoc,
+//           // libProtobufJava,          
+//           "com.google.api.grpc" % "proto-google-common-protos" % "2.43.0",
 
-          "io.grpc" % "grpc-protobuf" % scalapb.compiler.Version.grpcJavaVersion,//"1.66.0",
-          "io.grpc" % "grpc-netty" % scalapb.compiler.Version.grpcJavaVersion,
-          "com.thesamet.scalapb" %% "scalapb-runtime-grpc" % scalapb.compiler.Version.scalapbVersion,
+//           "io.grpc" % "grpc-protobuf" % scalapb.compiler.Version.grpcJavaVersion,//"1.66.0",
+//           "io.grpc" % "grpc-netty" % scalapb.compiler.Version.grpcJavaVersion,
+//           "com.thesamet.scalapb" %% "scalapb-runtime-grpc" % scalapb.compiler.Version.scalapbVersion,
 
-          libScalapbRuntime 
-        ),
-    )
+//           libScalapbRuntime 
+//         ),
+//     )
 
 lazy val skel_test = (project in file("skel-test"))
   .disablePlugins(sbtassembly.AssemblyPlugin)
@@ -509,7 +596,7 @@ lazy val skel_test = (project in file("skel-test"))
     )
 
 lazy val skel_cron = (project in file("skel-cron"))
-  .dependsOn(core)
+  .dependsOn(skel_core)
   .enablePlugins(JavaAppPackaging)
   // .disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
@@ -525,8 +612,8 @@ lazy val skel_cron = (project in file("skel-cron"))
     )
 
 
-lazy val http = (project in file("skel-http"))
-  .dependsOn(core)
+lazy val skel_http = (project in file("skel-http"))
+  .dependsOn(skel_core)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .enablePlugins(AshScriptPlugin)
@@ -543,7 +630,7 @@ lazy val http = (project in file("skel-http"))
   )
 
 lazy val auth_core = (project in file("skel-auth/auth-core"))
-  .dependsOn(core, skel_test % Test)
+  .dependsOn(skel_core, skel_test % Test)
   .settings (
     sharedConfig,
     name := "skel-auth-core",
@@ -555,8 +642,19 @@ lazy val auth_core = (project in file("skel-auth/auth-core"))
     ),    
   )
 
+lazy val auth_ext = (project in file("skel-auth/auth-ext"))
+  .dependsOn(skel_core, auth_core, skel_test % Test)
+  .settings (
+    sharedConfig,
+    name := "skel-auth-ext",
+    
+    libraryDependencies ++= libJwt ++ Seq(
+      libUpickleLib      
+    ),    
+  )
+
 lazy val skel_auth = (project in file("skel-auth"))
-  .dependsOn(core,skel_crypto,auth_core,skel_user)
+  .dependsOn(skel_core,skel_crypto,auth_core,skel_user)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .enablePlugins(AshScriptPlugin)
@@ -582,7 +680,7 @@ lazy val skel_auth = (project in file("skel-auth"))
   )
 
 lazy val skel_otp = (project in file("skel-otp"))
-  .dependsOn(core, auth_core, skel_test % Test)
+  .dependsOn(skel_core, auth_core, skel_test % Test)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .enablePlugins(AshScriptPlugin)
@@ -603,7 +701,7 @@ lazy val skel_otp = (project in file("skel-otp"))
 
 
 lazy val skel_user = (project in file("skel-user"))
-  .dependsOn(core,auth_core)
+  .dependsOn(skel_core,auth_core)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .enablePlugins(AshScriptPlugin)
@@ -614,14 +712,14 @@ lazy val skel_user = (project in file("skel-user"))
     sharedConfigDocker,
     dockerBuildxSettings,
 
-    appDockerConfig(appNameUser,appBootClassUser),
+    appDockerConfig(appNameUser,appBootClassUser,Seq("application-dev.conf","application-user.conf")),
 
     libraryDependencies ++= libSkel ++ libHttp ++ libDB ++ libTest ++ Seq(  
     ),    
   )
 
 lazy val skel_kafka= (project in file("skel-kafka"))
-  .dependsOn(core)
+  .dependsOn(skel_core)
   .settings (
     sharedConfig,
     sharedConfigAssembly,
@@ -633,12 +731,42 @@ lazy val skel_kafka= (project in file("skel-kafka"))
       libKafkaAvroSer
     ),
   )  
-
-lazy val skel_crypto = (project in file("skel-crypto"))
-  .dependsOn(core)
+lazy val crypto_core = (project in file("skel-crypto/crypto-core"))
+  .dependsOn(skel_core)
   //.disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
-          sharedConfig,
+      sharedConfig,
+      sharedConfigAssembly,      
+      name := "crypto-core",
+      
+      libraryDependencies ++= libTest ++ Seq(        
+        libBouncyCastle,
+      )
+    )
+
+lazy val eth_core = (project in file("skel-crypto/eth-core"))
+  .dependsOn(skel_core,blockchain_core)
+  //.disablePlugins(sbtassembly.AssemblyPlugin)
+  .settings (
+      sharedConfig,
+      sharedConfigAssembly,      
+      name := "eth-core",
+      
+      libraryDependencies ++= libTest ++ libWeb3j ++ Seq(
+        libBLS,
+        libBLSKeystore,
+        libHKDF,
+
+        libEthAbi,
+        libOssLabzEvmAbi,
+      )
+    )
+
+lazy val skel_crypto = (project in file("skel-crypto"))
+  .dependsOn(skel_core,eth_core,blockchain_core)
+  //.disablePlugins(sbtassembly.AssemblyPlugin)
+  .settings (
+    sharedConfig,
     sharedConfigAssemblyTeku,
     //sharedConfigAssembly,
     name := "skel-crypto",
@@ -648,13 +776,13 @@ lazy val skel_crypto = (project in file("skel-crypto"))
           libOsLib,
           libUpickleLib,
           libScodecBits,
-          libHKDF,
-          libBLS,
-          libBLSKeystore,
+          // libHKDF,
+          // libBLS,
+          // libBLSKeystore,
           libSSSS,
 
-          libEthAbi,
-          libOssLabzEvmAbi,
+          // libEthAbi,
+          // libOssLabzEvmAbi,
 
           libDirWatcher,
           libDirWatcherScala,
@@ -664,7 +792,7 @@ lazy val skel_crypto = (project in file("skel-crypto"))
     )
 
 lazy val crypto_kms = (project in file("skel-crypto/crypto-kms"))
-  .dependsOn(core,skel_crypto)
+  .dependsOn(skel_core,skel_crypto)
   //.disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
       sharedConfig,
@@ -683,7 +811,7 @@ lazy val crypto_kms = (project in file("skel-crypto/crypto-kms"))
     )
 
 lazy val eth_protocols = (project in file("skel-crypto/eth-protocols"))
-  .dependsOn(core,skel_crypto,blockchain_core)
+  .dependsOn(skel_core,skel_crypto,blockchain_core,blockchain_rpc)
   //.disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
       sharedConfig,
@@ -697,8 +825,24 @@ lazy val eth_protocols = (project in file("skel-crypto/eth-protocols"))
         ),      
     )
 
-lazy val flow = (project in file("skel-flow"))
-  .dependsOn(core)
+lazy val eth_x402 = (project in file("skel-crypto/eth-x402"))
+  .dependsOn(skel_core,skel_crypto,eth_core)
+  //.disablePlugins(sbtassembly.AssemblyPlugin)
+  .settings (
+      sharedConfig,
+      sharedConfigAssemblyTeku,
+      name := "eth-x402",
+      libraryDependencies ++= Seq() ++
+        libTest ++ libWeb3j ++ Seq(
+          libOsLib,
+          libUpickleLib,
+        ),
+      // this is important option to support latest log4j2 
+      assembly / packageOptions += sbt.Package.ManifestAttributes("Multi-Release" -> "true")
+    )
+
+lazy val skel_flow = (project in file("skel-flow"))
+  .dependsOn(skel_core)
   .disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
       sharedConfig,
@@ -709,8 +853,8 @@ lazy val flow = (project in file("skel-flow"))
       )
     )
 
-lazy val scrap = (project in file("skel-scrap"))
-  .dependsOn(core,skel_cron,flow)
+lazy val skel_scrap = (project in file("skel-scrap"))
+  .dependsOn(skel_core,skel_cron,skel_flow)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   // .enablePlugins(AshScriptPlugin)
@@ -734,7 +878,7 @@ lazy val scrap = (project in file("skel-scrap"))
   )
 
 lazy val ingest_core = (project in file("skel-ingest/ingest-core"))
-  .dependsOn(core, skel_serde)
+  .dependsOn(skel_core, skel_serde)
   //.enablePlugins(JavaAppPackaging)
   .disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
@@ -751,7 +895,7 @@ lazy val ingest_core = (project in file("skel-ingest/ingest-core"))
   )
 
 lazy val ingest_dynamo = (project in file("skel-ingest/ingest-dynamo"))
-  .dependsOn(core,skel_video,ingest_core)
+  .dependsOn(skel_core,skel_video,ingest_core)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   // .enablePlugins(AshScriptPlugin)
@@ -770,7 +914,7 @@ lazy val ingest_dynamo = (project in file("skel-ingest/ingest-dynamo"))
   )
  
 lazy val ingest_elastic = (project in file("skel-ingest/ingest-elastic"))
-  .dependsOn(core, ingest_core)
+  .dependsOn(skel_core, ingest_core)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   // .enablePlugins(AshScriptPlugin)
@@ -787,26 +931,42 @@ lazy val ingest_elastic = (project in file("skel-ingest/ingest-elastic"))
   )
 
 lazy val ingest_twitter = (project in file("skel-ingest/ingest-twitter"))
-  .dependsOn(core, ingest_core)
+  .dependsOn(skel_core, ingest_core)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   // .enablePlugins(AshScriptPlugin)
   .settings (
-    
+
     sharedConfig,
     sharedConfigAssembly,
-    
+
     appDockerConfig("ingest-twitter","io.syspulse.skel.ingest.twitter.App"),
 
     libraryDependencies ++= Seq(
       //libTwitter4s, // deprecated, not supported any longer
 
       libRequests
-    ),  
+    ),
   )
 
-lazy val ingest = (project in file("skel-ingest"))
-  .dependsOn(core, skel_serde, ingest_core, ingest_elastic, skel_kafka, ingest_twitter)
+lazy val ingest_telegram = (project in file("skel-ingest/ingest-telegram"))
+  .dependsOn(skel_core, ingest_core)
+  .enablePlugins(JavaAppPackaging)
+  .enablePlugins(DockerPlugin)
+  .settings (
+
+    sharedConfig,
+    sharedConfigAssembly,
+
+    appDockerConfig("ingest-telegram","io.syspulse.skel.telegram.App"),
+
+    libraryDependencies ++= libTelegram ++ Seq(
+      
+    ),
+  )
+
+lazy val skel_ingest = (project in file("skel-ingest"))
+  .dependsOn(skel_core, skel_serde, ingest_core, ingest_elastic, skel_kafka, ingest_twitter, ingest_telegram)
   //.enablePlugins(JavaAppPackaging)
   .disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
@@ -828,6 +988,8 @@ lazy val ingest = (project in file("skel-ingest"))
       libParqAkka,
       libHadoop,
 
+      libRedis,
+
       libUpickleLib,
 
       libScalaTest % Test,
@@ -835,7 +997,7 @@ lazy val ingest = (project in file("skel-ingest"))
   )
 
 lazy val ingest_flow = (project in file("skel-ingest/ingest-flow"))
-  .dependsOn(core, ingest, ingest_twitter, ingest_coingecko)
+  .dependsOn(skel_core, skel_ingest, ingest_twitter, ingest_coingecko, skel_ai, skel_script)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .settings (
@@ -853,7 +1015,7 @@ lazy val ingest_flow = (project in file("skel-ingest/ingest-flow"))
   )
 
 lazy val ingest_proxy = (project in file("skel-ingest/ingest-proxy"))
-  .dependsOn(core, ingest)
+  .dependsOn(skel_core, skel_ingest)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .settings (
@@ -872,7 +1034,7 @@ lazy val ingest_proxy = (project in file("skel-ingest/ingest-proxy"))
 
 
 lazy val stream_std = (project in file("skel-stream/stream-std"))
-  .dependsOn(core,skel_dsl)
+  .dependsOn(skel_core,skel_dsl)
   .enablePlugins(JavaAppPackaging)
   //.enablePlugins(DockerPlugin)
   //.enablePlugins(AshScriptPlugin)
@@ -891,8 +1053,8 @@ lazy val stream_std = (project in file("skel-stream/stream-std"))
 
   )
 
-lazy val cli = (project in file("skel-cli"))
-  .dependsOn(core,skel_crypto)
+lazy val skel_cli = (project in file("skel-cli"))
+  .dependsOn(skel_core,skel_crypto)
   .settings (
     sharedConfig,
     sharedConfigAssembly,
@@ -918,9 +1080,20 @@ lazy val skel_db = (project in file("skel-db"))
 
       ),
   )
+
+lazy val db_guard = (project in file("skel-db/db-guard"))
+  .disablePlugins(sbtassembly.AssemblyPlugin)
+  .settings (
+      sharedConfig,
+      name := "db-guard",
+      libraryDependencies ++= libCommon ++  libTest ++ Seq(
+        libUUID
+      )
+    )
+
   
 lazy val db_cli = (project in file("skel-db/db-cli"))
-  .dependsOn(core,cli)
+  .dependsOn(skel_core,skel_cli)
   .settings (
       sharedConfig,
       sharedConfigAssembly,      
@@ -933,7 +1106,7 @@ lazy val db_cli = (project in file("skel-db/db-cli"))
     )
 
 lazy val skel_dsl = (project in file("skel-dsl"))
-  .dependsOn(core)
+  .dependsOn(skel_core)
   .enablePlugins(JavaAppPackaging) // for experiments
   .settings (
       sharedConfig,
@@ -958,7 +1131,7 @@ lazy val skel_dsl = (project in file("skel-dsl"))
 
 
 lazy val spark_convert = (project in file("skel-spark/spark-convert"))
-  .dependsOn(core)
+  .dependsOn(skel_core)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .enablePlugins(AshScriptPlugin)
@@ -979,7 +1152,7 @@ lazy val spark_convert = (project in file("skel-spark/spark-convert"))
   )
 
 lazy val spark_read = (project in file("skel-spark/spark-read"))
-  .dependsOn(core)
+  .dependsOn(skel_core)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .enablePlugins(AshScriptPlugin)
@@ -998,7 +1171,7 @@ lazy val spark_read = (project in file("skel-spark/spark-read"))
   )
 
 lazy val skel_enroll = (project in file("skel-enroll"))
-  .dependsOn(core,auth_core,skel_crypto,skel_user,skel_notify,skel_test % Test)
+  .dependsOn(skel_core,auth_core,skel_crypto,skel_user,skel_notify,skel_test % Test)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .enablePlugins(AshScriptPlugin)
@@ -1026,7 +1199,7 @@ lazy val skel_enroll = (project in file("skel-enroll"))
   )
 
 lazy val pdf = (project in file("skel-pdf"))
-  .dependsOn(core)
+  .dependsOn(skel_core)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .enablePlugins(AshScriptPlugin)
@@ -1051,7 +1224,7 @@ lazy val pdf = (project in file("skel-pdf"))
   )
 
 lazy val syslog_core = (project in file("skel-syslog/syslog-core"))
-  .dependsOn(core,auth_core,skel_kafka)
+  .dependsOn(skel_core,auth_core,skel_kafka)
   .disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
     sharedConfig,
@@ -1065,7 +1238,7 @@ lazy val syslog_core = (project in file("skel-syslog/syslog-core"))
 
 
 lazy val skel_syslog = (project in file("skel-syslog"))
-  .dependsOn(core,syslog_core,auth_core,ingest)
+  .dependsOn(skel_core,syslog_core,auth_core,skel_ingest)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   // .enablePlugins(AshScriptPlugin)
@@ -1085,7 +1258,7 @@ lazy val skel_syslog = (project in file("skel-syslog"))
   )
 
 lazy val skel_video = (project in file("skel-video"))
-  .dependsOn(core,auth_core,ingest,ingest_elastic)
+  .dependsOn(skel_core,auth_core,skel_ingest,ingest_elastic)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .settings (
@@ -1106,7 +1279,7 @@ lazy val skel_video = (project in file("skel-video"))
   )
 
 lazy val notify_core = (project in file("skel-notify/notify-core"))
-  .dependsOn(core,auth_core,skel_kafka)
+  .dependsOn(skel_core,auth_core,skel_kafka)
   .disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
     sharedConfig,
@@ -1119,7 +1292,7 @@ lazy val notify_core = (project in file("skel-notify/notify-core"))
   )
 
 lazy val skel_notify = (project in file("skel-notify"))
-  .dependsOn(core,notify_core,auth_core,syslog_core,skel_dsl)
+  .dependsOn(skel_core,notify_core,auth_core,syslog_core,skel_dsl)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .enablePlugins(AshScriptPlugin)
@@ -1139,7 +1312,7 @@ lazy val skel_notify = (project in file("skel-notify"))
   )
 
 lazy val skel_tag = (project in file("skel-tag"))
-  .dependsOn(core,auth_core,ingest,skel_cron)
+  .dependsOn(skel_core,auth_core,skel_ingest,skel_cron)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .enablePlugins(AshScriptPlugin)
@@ -1157,8 +1330,8 @@ lazy val skel_tag = (project in file("skel-tag"))
     ),    
   )
 
-lazy val skel_telemetry = (project in file("skel-telemetry"))
-  .dependsOn(core,auth_core,ingest,cli,skel_cron)
+lazy val telemetry_gen0 = (project in file("skel-telemetry/telemetry-gen0"))
+  .dependsOn(skel_core,auth_core,auth_ext,skel_ingest,skel_cli,skel_cron)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .enablePlugins(AshScriptPlugin)
@@ -1169,7 +1342,7 @@ lazy val skel_telemetry = (project in file("skel-telemetry"))
     sharedConfigDocker,
     dockerBuildxSettings,
 
-    appDockerConfig("skel-telemetry","io.syspulse.skel.telemetry.App"),
+    appDockerConfig("telemetry-gen0","io.syspulse.skel.telemetry.App"),
 
     libraryDependencies ++= libSkel ++ libHttp ++ libDB ++ libTest ++ Seq(
       libElastic4s,
@@ -1177,8 +1350,27 @@ lazy val skel_telemetry = (project in file("skel-telemetry"))
     ),    
   )
 
-lazy val skel_wf = (project in file("skel-wf"))
-  .dependsOn(core,notify_core,skel_dsl)
+lazy val telemetry_ext = (project in file("skel-telemetry/telemetry-ext"))
+  .dependsOn(skel_core,auth_core,auth_ext,skel_ingest, blockchain_core)
+  .enablePlugins(JavaAppPackaging)
+  .enablePlugins(DockerPlugin)
+  .enablePlugins(AshScriptPlugin)
+  .settings (
+
+    sharedConfig,
+    sharedConfigAssembly,
+    sharedConfigDocker,
+    dockerBuildxSettings,
+
+    appDockerConfig("telemetry-ext","io.syspulse.skel.telemetry.ext.App"),
+
+    libraryDependencies ++= libSkel ++ libHttp ++ libTest ++ Seq(
+
+    ),    
+  )
+
+lazy val wf_exec = (project in file("skel-wf/wf-exec"))
+  .dependsOn(skel_core,notify_core,skel_dsl)
   //.disablePlugins(sbtassembly.AssemblyPlugin)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
@@ -1189,7 +1381,7 @@ lazy val skel_wf = (project in file("skel-wf"))
     sharedConfigDocker,
     dockerBuildxSettings,
     
-    appDockerConfig("skel-wf","io.syspulse.skel.wf.App"),
+    appDockerConfig("wf-exec","io.syspulse.skel.wf.App"),
 
     libraryDependencies ++= libSkel ++ libHttp ++ libDB ++ libTest ++ Seq(
       libOsLib,
@@ -1197,8 +1389,71 @@ lazy val skel_wf = (project in file("skel-wf"))
     )
   )
 
+lazy val wf_temporal = (project in file("skel-wf/wf-temporal"))
+  .dependsOn(skel_core)
+  //.disablePlugins(sbtassembly.AssemblyPlugin)
+  .enablePlugins(JavaAppPackaging)
+  .enablePlugins(DockerPlugin)
+  .enablePlugins(AshScriptPlugin)
+  .settings (
+    sharedConfig,
+    sharedConfigAssembly,
+    sharedConfigDocker,
+    dockerBuildxSettings,
+
+    appDockerConfig("wf-temporal","io.syspulse.skel.wf.temporal.App"),
+
+    libraryDependencies ++= libSkel ++ libHttp ++ libDB ++ libTest ++ libTemporal ++ Seq(
+      libOsLib,
+      libUpickleLib,
+    ),
+
+    // Force gRPC version to match Temporal SDK requirements
+    dependencyOverrides ++= Seq(
+      "io.grpc" % "grpc-api" % grpcVersion,
+      "io.grpc" % "grpc-netty-shaded" % grpcVersion,
+      "io.grpc" % "grpc-protobuf" % grpcVersion,
+      "io.grpc" % "grpc-stub" % grpcVersion,
+      "io.grpc" % "grpc-core" % grpcVersion,
+      "io.grpc" % "grpc-context" % grpcVersion
+    )
+  )
+
+lazy val wf_ext = (project in file("skel-wf/wf-ext"))
+  .dependsOn(skel_core,auth_ext)  
+  .enablePlugins(JavaAppPackaging)
+  .enablePlugins(DockerPlugin)
+  .enablePlugins(AshScriptPlugin)
+  .settings (
+    sharedConfig,
+    sharedConfigAssembly,
+    sharedConfigDocker,
+    dockerBuildxSettings,
+    
+    //appDockerConfig("wf-ext","io.syspulse.skel.wf.ext.App"),
+    appDockerConfig("wf-ext","io.syspulse.skel.wf.ext.App",Seq("application-dev.conf")),
+
+    libraryDependencies ++= libSkel ++ libHttp ++ libDB ++ libTest ++ libTemporal ++ Seq(
+      libOsLib,
+      libUpickleLib,
+      libEmbeddedPostgres,
+      libElastic4s,
+      libElastic4sAkka,
+    ),
+
+    // Force gRPC version to match Temporal SDK requirements (mirrors wf_temporal)
+    dependencyOverrides ++= Seq(
+      "io.grpc" % "grpc-api" % grpcVersion,
+      "io.grpc" % "grpc-netty-shaded" % grpcVersion,
+      "io.grpc" % "grpc-protobuf" % grpcVersion,
+      "io.grpc" % "grpc-stub" % grpcVersion,
+      "io.grpc" % "grpc-core" % grpcVersion,
+      "io.grpc" % "grpc-context" % grpcVersion
+    )
+  )
+
 lazy val job_core = (project in file("skel-job/job-core"))
-  .dependsOn(core,auth_core,skel_cron)
+  .dependsOn(skel_core,auth_core,skel_cron)
   .disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
     sharedConfig,
@@ -1212,7 +1467,7 @@ lazy val job_core = (project in file("skel-job/job-core"))
 
 
 lazy val skel_job = (project in file("skel-job"))
-  .dependsOn(core,job_core,notify_core)
+  .dependsOn(skel_core,job_core,notify_core)
   //.disablePlugins(sbtassembly.AssemblyPlugin)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
@@ -1232,7 +1487,7 @@ lazy val skel_job = (project in file("skel-job"))
   )
 
 lazy val skel_odometer = (project in file("skel-odometer"))
-  .dependsOn(core,auth_core,skel_cron)
+  .dependsOn(skel_core,auth_core,skel_cron)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   .enablePlugins(AshScriptPlugin)
@@ -1251,7 +1506,7 @@ lazy val skel_odometer = (project in file("skel-odometer"))
   )
 
 lazy val skel_plugin = (project in file("skel-plugin"))
-  .dependsOn(core,skel_dsl)
+  .dependsOn(skel_core,skel_dsl)
   //.disablePlugins(sbtassembly.AssemblyPlugin)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
@@ -1295,7 +1550,7 @@ lazy val skel_plugin_1 = (project in file("skel-plugin/plugin-1"))
   )
 
 lazy val blockchain_core = (project in file("skel-blockchain/blockchain-core"))
-  .dependsOn(core)
+  .dependsOn(skel_core)
   //.disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
       sharedConfig,
@@ -1308,7 +1563,7 @@ lazy val blockchain_core = (project in file("skel-blockchain/blockchain-core"))
     )
 
 lazy val blockchain_label = (project in file("skel-blockchain/blockchain-label"))
-  .dependsOn(core, skel_test % Test)
+  .dependsOn(skel_core, skel_test % Test)
   //.disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
       sharedConfig,
@@ -1321,7 +1576,7 @@ lazy val blockchain_label = (project in file("skel-blockchain/blockchain-label")
     )
 
 lazy val blockchain_evm = (project in file("skel-blockchain/blockchain-evm"))
-  .dependsOn(core)
+  .dependsOn(skel_core)
   //.disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
       sharedConfig,
@@ -1331,8 +1586,9 @@ lazy val blockchain_evm = (project in file("skel-blockchain/blockchain-evm"))
       libraryDependencies ++= libTest
     )
 
+
 lazy val blockchain_tron = (project in file("skel-blockchain/blockchain-tron"))
-  .dependsOn(core)
+  .dependsOn(skel_core)
   //.disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
       sharedConfig,
@@ -1342,8 +1598,19 @@ lazy val blockchain_tron = (project in file("skel-blockchain/blockchain-tron"))
       libraryDependencies ++= libTest
     )
 
+lazy val blockchain_solana = (project in file("skel-blockchain/blockchain-solana"))
+  .dependsOn(skel_core,blockchain_core)
+  //.disablePlugins(sbtassembly.AssemblyPlugin)
+  .settings (
+      sharedConfig,
+      sharedConfigAssembly,      
+      name := "blockchain-solana",
+      
+      libraryDependencies ++= libTest
+    )
+
 lazy val blockchain_rpc = (project in file("skel-blockchain/blockchain-rpc"))
-  .dependsOn(core,skel_crypto,blockchain_core)
+  .dependsOn(skel_core,skel_crypto,blockchain_core)
   //.disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
       sharedConfig,
@@ -1359,7 +1626,7 @@ lazy val blockchain_rpc = (project in file("skel-blockchain/blockchain-rpc"))
     )
 
 lazy val ai_core = (project in file("skel-ai/ai-core"))
-  .dependsOn(core)
+  .dependsOn(skel_core)
   .disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (    
     sharedConfig,
@@ -1371,7 +1638,7 @@ lazy val ai_core = (project in file("skel-ai/ai-core"))
   )
 
 lazy val ai_agent = (project in file("skel-ai/ai-agent"))
-  .dependsOn(core, ai_core, skel_crypto, blockchain_core)
+  .dependsOn(skel_core, ai_core, skel_crypto, blockchain_core)
   .disablePlugins(sbtassembly.AssemblyPlugin)
   .settings (
       sharedConfig,
@@ -1396,7 +1663,7 @@ lazy val ai_agent = (project in file("skel-ai/ai-agent"))
     )
 
 lazy val skel_ai = (project in file("skel-ai"))
-  .dependsOn(core,auth_core,ai_core)
+  .dependsOn(skel_core,auth_core,ai_core)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   // .enablePlugins(AshScriptPlugin)
@@ -1415,7 +1682,7 @@ lazy val skel_ai = (project in file("skel-ai"))
   )
 
 lazy val skel_dns = (project in file("skel-dns"))
-  .dependsOn(core)
+  .dependsOn(skel_core)
   .disablePlugins(sbtassembly.AssemblyPlugin)
     .settings (    
     sharedConfig,
@@ -1432,7 +1699,7 @@ lazy val skel_dns = (project in file("skel-dns"))
   )
 
 lazy val skel_tls = (project in file("skel-tls"))
-  .dependsOn(core)
+  .dependsOn(skel_core)
   .disablePlugins(sbtassembly.AssemblyPlugin)  
   .settings (
       sharedConfig,
@@ -1468,7 +1735,7 @@ lazy val tools = (project in file("tools"))
     )
 
 lazy val ingest_coingecko = (project in file("skel-ingest/ingest-coingecko"))
-  .dependsOn(core,ingest,blockchain_core)
+  .dependsOn(skel_core,skel_ingest,blockchain_core)
   .enablePlugins(JavaAppPackaging)
   .enablePlugins(DockerPlugin)
   // .enablePlugins(AshScriptPlugin)
@@ -1482,4 +1749,100 @@ lazy val ingest_coingecko = (project in file("skel-ingest/ingest-coingecko"))
     libraryDependencies ++= Seq(      
        libScalaTest % Test
     ),  
+  )
+
+lazy val skel_risk = (project in file("skel-risk"))
+  .dependsOn(skel_core,blockchain_core)
+  .disablePlugins(sbtassembly.AssemblyPlugin)
+  .settings (
+      sharedConfig,
+      name := "skel-risk",
+      libraryDependencies ++= 
+        
+        libTest ++
+        Seq(
+          libUUID, 
+          libUpickleLib,
+        ),
+    )
+
+lazy val skel_script = (project in file("skel-script"))
+  .dependsOn(skel_core,ai_core,skel_ai,eth_core,skel_dsl)
+  .disablePlugins(sbtassembly.AssemblyPlugin)
+  .settings (    
+    sharedConfig,
+    
+    name := "skel-script",
+
+    libraryDependencies ++= libTest ++ Seq(      
+    ), 
+  )
+
+lazy val skel_dash = (project in file("skel-dash"))
+  .dependsOn(skel_core,auth_ext,ingest_coingecko,db_guard)
+  .enablePlugins(JavaAppPackaging)
+  .enablePlugins(DockerPlugin)
+  .enablePlugins(AshScriptPlugin)
+  .settings (
+    sharedConfig,
+    sharedConfigAssembly,
+    sharedConfigDocker,
+    dockerBuildxSettings,
+
+    appDockerConfig("skel-dash","io.syspulse.skel.dash.App",Seq("application-dev.conf")),
+
+    libraryDependencies ++= Seq(
+       libSlickHikari,
+       libQuillAsyncPostgres,
+       libEmbeddedPostgres,
+      //  "com.github.jasync-sql" % "jasync-r2dbc-postgresql" % "2.2.4",
+      //  "io.r2dbc" % "r2dbc-spi" % "1.1.0.RELEASE",
+
+       libScalaTest % Test,
+       libAkkaTestkit % Test,
+       libAkkaTestkitType % Test,
+    ),
+  )
+
+lazy val skel_explain = (project in file("skel-explain"))
+  .dependsOn(skel_core,auth_ext,skel_script,db_guard)
+  .enablePlugins(JavaAppPackaging)
+  .enablePlugins(DockerPlugin)
+  .enablePlugins(AshScriptPlugin)
+  .settings (
+    sharedConfig,
+    sharedConfigAssembly,
+    sharedConfigDocker,
+    dockerBuildxSettings,
+
+    appDockerConfig("skel-explain","io.syspulse.skel.explain.App",Seq("application-dev.conf")),
+
+    libraryDependencies ++= Seq(
+       libSlickHikari,
+       libQuillAsyncPostgres,
+       libEmbeddedPostgres,
+
+       libScalaTest % Test,
+       libAkkaTestkit % Test,
+       libAkkaTestkitType % Test,
+    ),
+  )
+
+lazy val ai_mcp = (project in file("skel-ai/ai-mcp"))
+  .dependsOn(skel_core,auth_ext)
+  .enablePlugins(JavaAppPackaging)
+  .enablePlugins(DockerPlugin)
+  .enablePlugins(AshScriptPlugin)
+  .settings (
+    sharedConfig,
+    sharedConfigAssembly,
+    sharedConfigDocker,
+    dockerBuildxSettings,
+
+    appDockerConfig("ai-mcp","io.syspulse.skel.ai.mcp.App",Seq("application-dev.conf")),
+    appVersionConfig(),    
+
+    libraryDependencies ++= Seq(
+       
+    ),
   )

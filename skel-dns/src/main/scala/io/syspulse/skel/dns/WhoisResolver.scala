@@ -2,6 +2,7 @@ package io.syspulse.skel.dns
 
 import scala.util.{Try,Success,Failure}
 import com.typesafe.scalalogging.Logger
+import scala.concurrent.{ExecutionContext,Future}
 
 import java.time.format.DateTimeFormatter
 import java.time.OffsetDateTime
@@ -14,23 +15,103 @@ import java.time.ZoneOffset
 import java.util.Locale
 
 // --- WHOIS -----------------------------------------------------------------------
+// Second-level domains (2LD): multi-part public suffixes where the registrable domain
+// is "label.2LD" (e.g. example.co.uk). See https://en.wikipedia.org/wiki/Second-level_domain
+object WhoisResolver {
+  val log = Logger(s"${this}")
+
+  /** Known two-part (country-code) second-level domains. When present, registrable domain = last 3 parts. */
+  private val secondLevelDomains: Set[String] = Set(
+    // UK
+    "co.uk", "ac.uk", "org.uk", "me.uk", "net.uk", "ltd.uk", "plc.uk", "gov.uk", "sch.uk", "mod.uk",
+    // Japan
+    "co.jp", "ac.jp", "ne.jp", "or.jp", "go.jp",
+    // Australia
+    "com.au", "net.au", "org.au", "edu.au", "gov.au", "asn.au", "id.au",
+    // Austria, Bangladesh, Brazil, etc.
+    "co.at", "or.at",
+    "com.bd", "net.bd", "org.bd", "edu.bd", "ac.bd", "gov.bd",
+    "com.br", "net.br", "org.br", "gov.br", "edu.br",
+    // India
+    "co.in", "com.in", "net.in", "org.in", "ac.in", "edu.in", "gov.in", "res.in",
+    // New Zealand, Nigeria, Pakistan, South Africa, South Korea, etc.
+    "co.nz", "net.nz", "org.nz", "ac.nz", "gov.nz",
+    "com.ng", "org.ng", "gov.ng", "edu.ng", "net.ng", "sch.ng",
+    "com.pk", "net.pk", "org.pk", "edu.pk", "gov.pk",
+    "co.za", "org.za", "web.za", "net.za", "gov.za", "ac.za",
+    "co.kr", "or.kr", "go.kr", "ac.kr", "ne.kr",
+    // Sri Lanka, Thailand, Turkey, Ukraine, Spain, Russia, France
+    "com.lk", "org.lk", "edu.lk", "gov.lk", "net.lk",
+    "co.th", "ac.th", "go.th", "or.th", "in.th",
+    "com.tr", "org.tr", "net.tr", "edu.tr", "gov.tr", "web.tr", "gen.tr",
+    "com.ua", "org.ua", "net.ua", "edu.ua", "gov.ua", "in.ua", "co.ua",
+    "com.es", "org.es", "nom.es", "gob.es", "edu.es",
+    "ru", "com.ru", "org.ru", "net.ru", "edu.ru", "gov.ru",
+    "com.fr", "asso.fr", "gouv.fr", "avocat.fr", "aeroport.fr",
+    // Trinidad, Israel, Hungary, Netherlands
+    "co.tt", "com.tt", "org.tt", "net.tt", "gov.tt", "edu.tt",
+    "co.il", "org.il", "net.il", "gov.il", "ac.il",
+    "co.hu", "org.hu", "gov.hu", "edu.hu",
+    "co.nl", "nl"
+  ).filter(_.contains(".")) // only multi-part (e.g. co.uk), exclude single TLDs like "ru"
+
+  /** Extract registrable domain (for WHOIS): handles 2LDs like co.uk, ac.uk, co.jp. */
+  def getDomain(userDomain: String): String = {
+    val parts = userDomain.split("\\.").toList
+    parts match {
+      case dom :: Nil => dom
+      case dom :: tld :: Nil => s"${dom}.${tld}"
+      case dd if dd.size >= 3 =>
+        val lastTwo = dd.takeRight(2).mkString(".")
+        if (secondLevelDomains.contains(lastTwo))
+          dd.takeRight(3).mkString(".")
+        else
+          dd.takeRight(2).mkString(".")
+      case _ => userDomain
+    }
+  }
+
+  /** Domain used for WHOIS query: keep subdomain for gTLD, but normalize multi-part public suffixes (e.g. co.uk). */
+  def getWhoisDomain(userDomain: String): String = {
+    val parts = userDomain.split("\\.").toList
+    parts match {
+      case dd if dd.size >= 3 =>
+        val lastTwo = dd.takeRight(2).mkString(".")
+        if (secondLevelDomains.contains(lastTwo))
+          dd.takeRight(3).mkString(".")
+        else
+          userDomain
+      case _ =>
+        userDomain
+    }
+  }
+
+}
+
 class WhoisResolver() extends DnsResolver {
   val log = Logger(s"${this}")
 
-  def resolve(domain:String):Try[DnsInfo] = getInfo(domain,None)  
+  def resolve(domain:String)(implicit ec:ExecutionContext):Future[DnsInfo] = {
+    log.debug(s"resolving: '${domain}'")
+    Future.fromTry(getInfo(domain,None))
+  }
 
   val tsFormatISO = Seq(
     DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssX"),
-    DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSX")
+    DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSX"),
+    DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SX"),
+    DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.S")
   )
 
-  def parseDate(date:String) = {
-    tsFormatISO.map(f => Try(OffsetDateTime.parse(date,f)))
-      .find(_.isSuccess)
-      .map(_.get)
-      .get
-      .toInstant
-      .toEpochMilli
+  def parseDate(date:String):Try[Long] = {
+    tsFormatISO.view
+      .map { f =>
+        Try(OffsetDateTime.parse(date, f))
+          .map(_.toInstant.toEpochMilli)
+          .orElse(Try(LocalDateTime.parse(date, f).toInstant(ZoneOffset.UTC).toEpochMilli))
+      }
+      .collectFirst { case Success(ms) => Success(ms) }
+      .getOrElse(Failure(new Exception(s"failed to parse date: '${date}'")))
   }
 
   // extracts root DNS zone and returns whois server
@@ -53,35 +134,32 @@ class WhoisResolver() extends DnsResolver {
       }
 
       val ss = r.split("\n").map(_.trim).filter(! _.isBlank)
-      val whoisZone = ss.filter(_.startsWith("whois:")).map(s => {
-        s.split("whois:").toList match {
-          case _ :: whois :: Nil =>
-            Success(whois.trim)
-          case List() =>
-            log.debug(s"whois server missing, using root: '${root}'")
-            Success(root)
-          case v =>             
-            Failure(new Exception(s"failed to parse whois server: '${s}': '${v}'"))
-        }
-      }).head
+      ss.find(_.startsWith("whois:")) match {
+        case None =>
+          // IANA response without explicit "whois:" field: fall back to IANA itself (avoid head-of-empty).
+          log.debug(s"whois server missing for zone='${zone.get}', using root: '${root}'")
+          Success(root)
 
-      whoisZone
+        case Some(s) =>
+          val parts = s.split("whois:", 2).toList
+          parts match {
+            case _ :: whoisSrv :: Nil =>
+              val ws = whoisSrv.trim
+              if(ws.isEmpty) {
+                log.debug(s"whois server empty for zone='${zone.get}', using root: '${root}'")
+                Success(root)
+              } else
+                Success(ws)
+            case v =>
+              Failure(new Exception(s"failed to parse whois server for zone='${zone.get}': '${s}': '${v}'"))
+          }
+      }
 
     } catch {
-      case e:Exception => Failure(e)
+      case e:Exception => 
+        log.warn(s"failed to get zone whois: '${domain}': ${e.getMessage}")
+        Failure(e)
     }
-  }
-
-  // this is not going to work for '.co.uk', so better not to use it
-  def getDomain(userDomain:String):String = {
-    // extract top level domain
-    userDomain.split("\\.").toList match {
-      case dom :: tld :: Nil => s"${dom}.${tld}"
-      case dom :: Nil=> dom
-      case dd => 
-        // subdomain
-        dd.takeRight(2).mkString(".")
-    }    
   }
 
   def parseResponse(domain:String,r:String):Try[DnsInfo] = {
@@ -140,9 +218,9 @@ class WhoisResolver() extends DnsResolver {
     
     Success(DnsInfo(
       domain = domain,
-      created = created,
-      updated = updated,
-      expire = expire,
+      created = created.map(_.get),
+      updated = updated.map(_.get),
+      expire = expire.map(_.get),
       ip = "",
       ns = ns.toIndexedSeq
     ))
@@ -159,7 +237,7 @@ class WhoisResolver() extends DnsResolver {
 
     // this is not going to work for '.co.uk', so better 
     // allow to fail on subdomains
-    val domain = userDomain //getDomain(userDomain)
+    val domain = WhoisResolver.getWhoisDomain(userDomain)
     
     try {
       // WhoisClient.DEFAULT_HOST
@@ -196,7 +274,7 @@ class WhoisResolver() extends DnsResolver {
             expire = None,
             ip = ip,
             ns = Seq.empty,
-            err = Some(e.getMessage)
+            err = Seq(e.getMessage)
           ))
       }
 

@@ -61,14 +61,24 @@ class UserServiceSim extends UserService {
   def findByEmail(email:String):Future[Option[User]] = Future.successful(None)
 
   def create(email:String,name:String,xid:String,avatar:String):Future[Try[User]] = {
-    Future.successful(Success(User(UUID.random,email,name,xid,avatar)))
+    Future.successful(
+      Success(
+        User(
+          UUID.random,
+          email,
+          name = Option(name).filter(_.nonEmpty),
+          xid = Option(xid).filter(_.nonEmpty),
+          avatar = Option(avatar).filter(_.nonEmpty),
+        ),
+      ),
+    )
   }
 
   def delete(id:UUID):Future[UserActionRes] = Future.successful(UserActionRes("",None))
   def get(id:UUID):Future[Try[User]] = Future.successful(Failure(new Exception(s"not implemented")))
   def findByXid(xid:String):Future[Option[User]] = Future.successful(None)
   def findByXidAlways(xid:String):Future[Option[User]] = Future.successful(None)
-  def all():Future[Try[Users]] = Future.successful(Success(Users(Seq())))
+  def all():Future[Try[Users]] = Future.successful(Success(Users(Seq(), 0)))
 
   def withAccessToken(token:String):UserServiceSim = this
   def withTimeout(timeout:FiniteDuration = FiniteDuration(1000, TimeUnit.MILLISECONDS)):UserServiceSim = this

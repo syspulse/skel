@@ -40,6 +40,10 @@ object Blockchain {
   val TRON_MAINNET = Blockchain("tron",Some("728126428"),Some(18),Some("TRX"),Some("https://tronscan.org"))
 
   val ZETA_MAINNET = Blockchain("zeta",Some("7000"),Some(18),Some("ZETA"),Some("https://explorer.zetachain.com"))
+
+  // https://rpc.adifoundation.ai
+  // https://explorer-bls.adifoundation.ai
+  val ADI_MAINNET = Blockchain("adi",Some("36900"),Some(18),Some("ADI"),Some("https://explorer.adifoundation.ai"))
   
   // test networks
   val BSC_TESTNET = Blockchain("bsc_testnet",Some("97"),Some(18),Some("BNB"),Some("https://testnet.bscscan.com"))    
@@ -47,15 +51,28 @@ object Blockchain {
   val ANVIL = Blockchain("anvil",Some("31337"),Some(18),Some("ETH"),Some("https://otterscan.dev.hacken.cloud"))  
   val ETHEREUM_HOLESKY = Blockchain("ethereum_holesky",Some("17000"),Some(18),Some("ETH"),Some("https://holesky.etherscan.io"))
   val POLYGON_AMOY = Blockchain("polygon_amoy",Some("80002"),Some(18),Some("POL"),Some("https://amoy.polygonscan.com"))
+  val AVALANCHE_FUJU = Blockchain("avalanche_fuji",Some("43113"),Some(18),Some("AVAX"),Some("https://subnets-test.avax.network/c-chain"))
+  val BASE_SEPOLIA = Blockchain("base_sepolia",Some("84532"),Some(18),Some("ETH"),Some("https://sepolia.basescan.org"))
   
   val SOMNIA_TESTNET = Blockchain("somnia_testnet",Some("50312"),Some(18),Some("STT"),Some("https://shannon-explorer.somnia.network"))  
   val SOMNIA_MAINNET = Blockchain("somnia",Some("5031"),Some(18),Some("SOMI"),Some("https://explorer.somnia.network"))  
-
+  
+  // https://rpc.ab.testnet.adifoundation.ai/
+  // https://explorer.ab.testnet.adifoundation.ai/
+  val ADI_TESTNET = Blockchain("adi_testnet",Some("99999"),Some(18),Some("ADI"),Some("https://explorer.ab.testnet.adifoundation.ai/"))
+  
   // default EVM
   val EVM = Blockchain("evm",Some("0"),Some(18),Some("ETH"))
 
   // ------------------------------------------------------------------------------------
-  val BITCOIN = Blockchain("bitcoin",None,Some(8),Some("BTC"),Some("https://blockstream.info"))
+  val BITCOIN = Blockchain("bitcoin",Some("bitcoin"),Some(8),Some("BTC"),Some("https://blockstream.info"))
+  
+  val SOLANA = Blockchain("solana",Some("solana"),Some(9),Some("SOL"),Some("https://solscan.io"))
+  val SOLANA_TESTNET = Blockchain("solana_testnet",Some("solana_testnet"),Some(9),Some("SOL"),Some("https://solscan.io/?cluster=testnet"))
+
+  val STELLAR = Blockchain("stellar",Some("stellar"),Some(9),Some("XLM"),Some("https://stellar.expert"))
+
+  val HYPEREVM = Blockchain("hyperevm",Some("999"),Some(18),Some("HYPE"),Some("https://hyperevmscan.io"))
 
   val ALL = Map(
     ETHEREUM.id.get -> ETHEREUM,
@@ -84,13 +101,24 @@ object Blockchain {
     BSC_TESTNET.id.get -> BSC_TESTNET,
     ETHEREUM_SEPOLIA.id.get -> ETHEREUM_SEPOLIA,
     ANVIL.id.get -> ANVIL,    
-
     ETHEREUM_HOLESKY.id.get -> ETHEREUM_HOLESKY,
+    ETHEREUM_SEPOLIA.id.get -> ETHEREUM_SEPOLIA,
     POLYGON_AMOY.id.get -> POLYGON_AMOY,
+    AVALANCHE_FUJU.id.get -> AVALANCHE_FUJU,
+    BASE_SEPOLIA.id.get -> BASE_SEPOLIA,
 
     SOMNIA_MAINNET.id.get -> SOMNIA_MAINNET,
 
-    EVM.id.get -> EVM
+    EVM.id.get -> EVM,
+
+    BITCOIN.id.get -> BITCOIN,
+
+    SOLANA.id.get -> SOLANA,
+    SOLANA_TESTNET.id.get -> SOLANA_TESTNET,
+
+    STELLAR.id.get -> STELLAR,
+    
+    HYPEREVM.id.get -> HYPEREVM,
   )
 
   val ALL_NAMES = ALL.values.map(b => b.name.toLowerCase -> b).toMap
@@ -134,7 +162,9 @@ object Blockchain {
       case ("bsc-testnet" | "bsc_testnet")  :: Nil => Some(BSC_TESTNET)
       case ("holesky" | "ethereum_holesky")  :: Nil => Some(ETHEREUM_HOLESKY)
       case ("amoy" | "polygon_amoy")  :: Nil => Some(POLYGON_AMOY)
-      
+      case "avalanche_testnet" :: Nil => Some(AVALANCHE_FUJU)
+      case ("base_testnet" | "base_sepolia") :: Nil => Some(BASE_SEPOLIA)
+
       case network :: id :: _ => Some(new Blockchain(network,Some(id)))
 
       case "" :: Nil => Some(new Blockchain("",None))

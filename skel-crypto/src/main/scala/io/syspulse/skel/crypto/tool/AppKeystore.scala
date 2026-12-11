@@ -260,8 +260,7 @@ object AppKeystore extends {
               Console.err.println(s"SK: '${sk}'")
               Eth.generate(sk)
             case _ => 
-              Console.err.println(s"Invalid SK")
-              sys.exit(1)
+              Eth.generateRandom()              
           }
           println(s"sk=${Util.hex(kp.get.sk)}: addr=${Eth.address(kp.get.pk)}")
     }

@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 import io.syspulse.skel
 import io.syspulse.skel.util.Util
 import io.syspulse.skel.config._
-import io.syspulse.skel.ai.core.openai.OpenAiURI
+import io.syspulse.skel.ai.core.OpenAiURI
 
 import io.jvm.uuid._
 
@@ -32,7 +32,7 @@ import play.api.libs.json.Json
 import io.syspulse.skel.ext._
 import io.syspulse.skel.ai.agent.blockchain.AgentBlockchain
 
-import io.syspulse.skel.FutureAwaitable._
+import io.syspulse.skel.FutureUtil._
 
 case class Config(
   host:String="0.0.0.0",
